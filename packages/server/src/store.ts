@@ -1,0 +1,352 @@
+// Work graph access and the matching pipeline (retrieve → judge → route → persist).
+import {
+  areaOf, type AlertView, type Briefing, type CheckRequest, type CheckResult, type ContractChange,
+  type Feedback, type Tier, type WorkCard, type WorkCardInput,
+} from "@concord/shared";
+import { pool, toVector } from "./db/pool.ts";
+import { embed } from "./embed.ts";
+import { RulesJudge, contractsMatch, type Effort, type Judge } from "./judge.ts";
+import { route, tierRank } from "./router.ts";
+
+export interface Member { memberId: string; projectId: string; handle: string }
+
+const judge: Judge = new RulesJudge();
+const MEMORY_DAYS = Number(process.env.CONCORD_MEMORY_DAYS ?? 30);
+const RETRIEVE_MIN_SIMILARITY = 0.35;
+const uniq = <T,>(xs: T[]) => [...new Set(xs)];
+
+// ---------- members and sessions ----------
+
+export async function authenticate(token: string | undefined): Promise<Member | null> {
+  if (!token) return null;
+  const { rows } = await pool.query(
+    "select id as member_id, project_id, handle from members where token = $1", [token]);
+  return rows[0] ? { memberId: rows[0].member_id, projectId: rows[0].project_id, handle: rows[0].handle } : null;
+}
+
+export async function ensureSession(m: Member, sessionId: string, tool = "claude-code"): Promise<void> {
+  const { rows } = await pool.query(
+    `insert into sessions (id, project_id, member_id, tool) values ($1, $2, $3, $4)
+     on conflict (id) do update set last_seen = now()
+     returning member_id`, [sessionId, m.projectId, m.memberId, tool]);
+  if (rows[0].member_id !== m.memberId) throw new HttpError(403, "session belongs to another member");
+}
+
+export async function setPrivate(m: Member, sessionId: string, isPrivate: boolean): Promise<void> {
+  await ensureSession(m, sessionId);
+  await pool.query("update sessions set private = $2 where id = $1", [sessionId, isPrivate]);
+}
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+// ---------- work cards ----------
+
+function rowToCard(r: any): WorkCard {
+  return {
+    id: r.id, sessionId: r.session_id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
+    contractsUsed: r.contracts_used, contractsChanged: r.contracts_changed, status: r.status,
+    hidden: r.hidden, updatedAt: new Date(r.updated_at).toISOString(),
+  };
+}
+
+const CARD_SELECT = `select c.*, m.handle as author from work_cards c join members m on m.id = c.member_id`;
+
+export async function getCard(sessionId: string): Promise<WorkCard | null> {
+  const { rows } = await pool.query(`${CARD_SELECT} where c.session_id = $1`, [sessionId]);
+  return rows[0] ? rowToCard(rows[0]) : null;
+}
+
+export async function upsertCard(m: Member, sessionId: string, input: WorkCardInput): Promise<WorkCard> {
+  await ensureSession(m, sessionId);
+  const prev = await getCard(sessionId);
+  const { rows: [s] } = await pool.query("select touched_files from sessions where id = $1", [sessionId]);
+  const files = uniq([...input.files, ...(prev?.files ?? []), ...s.touched_files]);
+  const areas = uniq([...input.areas, ...files.map(areaOf)]).filter((a) => a !== ".");
+  const embedding = prev && prev.goal === input.goal ? undefined : await embed(input.goal);
+
+  const { rows } = await pool.query(
+    `insert into work_cards (session_id, project_id, member_id, goal, areas, files, contracts_used, contracts_changed, status, embedding)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     on conflict (session_id) do update set goal = excluded.goal, areas = excluded.areas, files = excluded.files,
+       contracts_used = excluded.contracts_used, contracts_changed = excluded.contracts_changed, status = excluded.status,
+       embedding = coalesce($11::vector, work_cards.embedding), updated_at = now()
+     returning id`,
+    [sessionId, m.projectId, m.memberId, input.goal, areas, files, input.contractsUsed,
+      JSON.stringify(input.contractsChanged), input.status, toVector(embedding ?? null), toVector(embedding ?? null)]);
+
+  if (input.status === "merged" && prev?.status !== "merged") await memoryFromCard(rows[0].id);
+  if (input.status === "merged" || input.status === "abandoned") {
+    await pool.query("update alerts set state = 'resolved', updated_at = now() where (card_a = $1 or card_b = $1) and state = 'open'", [rows[0].id]);
+  } else {
+    await runMatcher(rows[0].id);
+  }
+  return (await getCard(sessionId))!;
+}
+
+/** Record a file the session touched; re-match if it pulls the card into a new area (drift). */
+export async function touchFiles(m: Member, sessionId: string, files: string[]): Promise<void> {
+  await ensureSession(m, sessionId);
+  const card = await getCard(sessionId);
+  if (!card) {
+    await pool.query("update sessions set touched_files = (select array(select distinct unnest(touched_files || $2::text[]))) where id = $1", [sessionId, files]);
+    return;
+  }
+  const newFiles = files.filter((f) => !card.files.includes(f));
+  if (!newFiles.length) return;
+  const newAreas = newFiles.map(areaOf).filter((a) => a !== "." && !card.areas.includes(a));
+  await pool.query(
+    "update work_cards set files = files || $2::text[], areas = areas || $3::text[], updated_at = now() where id = $1",
+    [card.id, newFiles, uniq(newAreas)]);
+  if (newAreas.length) await runMatcher(card.id);
+}
+
+async function memoryFromCard(cardId: string): Promise<void> {
+  await pool.query(
+    `insert into memory_events (project_id, kind, author, summary, areas, files, contracts_changed, source_card, embedding)
+     select c.project_id, 'merge', m.handle, c.goal, c.areas, c.files, c.contracts_changed, c.id, c.embedding
+     from work_cards c join members m on m.id = c.member_id where c.id = $1`, [cardId]);
+}
+
+export async function addMemory(m: Member, ev: {
+  kind: "merge" | "revert" | "decision" | "abandonment"; author?: string; summary: string;
+  files?: string[]; areas?: string[]; contractsChanged?: ContractChange[]; links?: string[]; at?: string;
+}): Promise<string> {
+  const files = ev.files ?? [];
+  const areas = uniq([...(ev.areas ?? []), ...files.map(areaOf)]).filter((a) => a !== ".");
+  const { rows } = await pool.query(
+    `insert into memory_events (project_id, kind, author, summary, areas, files, contracts_changed, links, embedding, created_at)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9, coalesce($10::timestamptz, now())) returning id`,
+    [m.projectId, ev.kind, ev.author ?? m.handle, ev.summary, areas, files, JSON.stringify(ev.contractsChanged ?? []),
+      ev.links ?? [], toVector(await embed(ev.summary)), ev.at ?? null]);
+  return rows[0].id;
+}
+
+// ---------- matcher ----------
+
+interface Candidate extends Effort { similarity: number; startedAt: Date }
+
+function overlap(a: string[], b: string[]) { return a.filter((x) => b.includes(x)); }
+
+function sharesContract(a: Effort, b: Effort): boolean {
+  const relied = (e: Effort) => [...e.contractsUsed, ...e.contractsChanged.map((c) => c.name)];
+  return a.contractsChanged.some((c) => relied(b).some((u) => contractsMatch(c.name, u)))
+    || b.contractsChanged.some((c) => relied(a).some((u) => contractsMatch(c.name, u)));
+}
+
+/** Stage 1: active cards and recent memory that could be related to this card. */
+async function retrieve(cardId: string): Promise<{ me: Candidate; candidates: Candidate[] }> {
+  const { rows: [me] } = await pool.query(
+    `select c.*, m.handle as author, s.started_at from work_cards c
+     join members m on m.id = c.member_id join sessions s on s.id = c.session_id where c.id = $1`, [cardId]);
+  const self: Candidate = {
+    kind: "card", id: me.id, author: me.author, goal: me.goal, areas: me.areas, files: me.files,
+    contractsUsed: me.contracts_used, contractsChanged: me.contracts_changed, status: me.status,
+    similarity: 1, startedAt: me.started_at,
+  };
+
+  const { rows: cards } = await pool.query(
+    `select c.*, m.handle as author, s.started_at, 1 - (c.embedding <=> (select embedding from work_cards where id = $1)) as similarity
+     from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
+     where c.project_id = $2 and c.id <> $1 and not c.hidden and not s.private
+       and c.status not in ('merged', 'abandoned')`, [cardId, me.project_id]);
+  const { rows: mems } = await pool.query(
+    `select e.*, 1 - (e.embedding <=> (select embedding from work_cards where id = $1)) as similarity
+     from memory_events e
+     where e.project_id = $2 and e.kind = 'merge' and e.created_at > now() - make_interval(days => $3)
+       and (e.source_card is null or e.source_card <> $1)`, [cardId, me.project_id, MEMORY_DAYS]);
+
+  const candidates: Candidate[] = [
+    ...cards.map((r): Candidate => ({
+      kind: "card", id: r.id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
+      contractsUsed: r.contracts_used, contractsChanged: r.contracts_changed, status: r.status,
+      similarity: Number(r.similarity ?? 0), startedAt: r.started_at,
+    })),
+    ...mems.map((r): Candidate => ({
+      kind: "memory", id: r.id, author: r.author, goal: r.summary, areas: r.areas, files: r.files,
+      contractsUsed: [], contractsChanged: r.contracts_changed, status: "merged",
+      similarity: Number(r.similarity ?? 0), startedAt: r.created_at,
+    })),
+  ].filter((c) =>
+    c.similarity >= RETRIEVE_MIN_SIMILARITY
+    || sharesContract(self, c)
+    || (c.kind === "card" && (overlap(self.files, c.files).length > 0 || overlap(self.areas, c.areas).length > 0)));
+  return { me: self, candidates };
+}
+
+export async function runMatcher(cardId: string): Promise<void> {
+  const { rows: [{ project_id: projectId, private: isPrivate, hidden }] } = await pool.query(
+    "select c.project_id, s.private, c.hidden from work_cards c join sessions s on s.id = c.session_id where c.id = $1", [cardId]);
+  // A private session or hidden card shares nothing, so it must not appear in anyone's alerts.
+  if (isPrivate || hidden) return;
+  const { me, candidates } = await retrieve(cardId);
+
+  for (const other of candidates) {
+    const verdict = await judge.judge(me, other, {
+      goalSimilarity: other.similarity,
+      sharedFiles: overlap(me.files, other.files),
+      sharedAreas: overlap(me.areas, other.areas),
+    });
+    const pairKey = other.kind === "memory" ? `${me.id}:m:${other.id}` : [me.id, other.id].sort().join(":");
+    const routing = route(verdict, me, other, me.startedAt >= other.startedAt);
+
+    if (!routing) {
+      await pool.query("update alerts set state = 'resolved', updated_at = now() where pair_key = $1 and state = 'open'", [pairKey]);
+      continue;
+    }
+
+    const { rows: [alert] } = await pool.query(
+      `insert into alerts (project_id, card_a, card_b, memory_b, pair_key, relationship, tier, confidence, rationale)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       on conflict (pair_key) do update set relationship = excluded.relationship, tier = excluded.tier,
+         confidence = excluded.confidence, rationale = excluded.rationale, updated_at = now(),
+         state = case when alerts.state = 'resolved' then 'open' else alerts.state end
+       returning id`,
+      [projectId, me.id, other.kind === "card" ? other.id : null, other.kind === "memory" ? other.id : null,
+        pairKey, verdict.relationship, routing.tier, verdict.confidence, verdict.rationale]);
+
+    for (const r of routing.recipients) {
+      const cardOfRecipient = r.side === "a" ? me.id : other.id;
+      // A follow-up only re-notifies when it escalates the tier; otherwise it updates the existing alert quietly.
+      await pool.query(
+        `insert into alert_recipients (alert_id, session_id, card_id, tier, message)
+         select $1, c.session_id, c.id, $3, $4 from work_cards c where c.id = $2
+         on conflict (alert_id, session_id) do update set message = excluded.message, tier = excluded.tier,
+           delivered_at = case when $5::int > (case alert_recipients.tier when 'info' then 0 when 'heads_up' then 1 when 'decision' then 2 else 3 end)
+                               then null else alert_recipients.delivered_at end`,
+        [alert.id, cardOfRecipient, r.tier, r.message, tierRank(r.tier)]);
+    }
+  }
+}
+
+// ---------- reading alerts ----------
+
+const ALERT_VIEW_SQL = `
+  select r.alert_id, r.tier, r.message, a.relationship, a.confidence, a.rationale, a.updated_at,
+         coalesce(oc.goal, me.summary) as other_goal,
+         coalesce(om.handle, me.author) as other_author,
+         coalesce(oc.status, 'merged') as other_status,
+         case when a.memory_b is not null then 'memory' else 'card' end as other_kind
+  from alert_recipients r
+  join alerts a on a.id = r.alert_id
+  left join work_cards oc on oc.id = case when a.card_a = r.card_id then a.card_b else a.card_a end
+  left join members om on om.id = oc.member_id
+  left join memory_events me on me.id = a.memory_b
+  where r.session_id = $1 and a.state = 'open'`;
+
+function rowToAlert(r: any): AlertView {
+  return {
+    id: r.alert_id, tier: r.tier, relationship: r.relationship, confidence: Number(r.confidence),
+    rationale: r.rationale, message: r.message, updatedAt: new Date(r.updated_at).toISOString(),
+    other: { kind: r.other_kind, author: r.other_author, goal: r.other_goal, status: r.other_status },
+  };
+}
+
+/** Undelivered alerts for a session, optionally only some tiers; marks them delivered. */
+export async function takePending(sessionId: string, tiers?: Tier[]): Promise<AlertView[]> {
+  const { rows } = await pool.query(
+    `${ALERT_VIEW_SQL} and r.delivered_at is null ${tiers ? "and r.tier = any($2)" : ""} order by a.updated_at`,
+    tiers ? [sessionId, tiers] : [sessionId]);
+  if (rows.length) {
+    await pool.query("update alert_recipients set delivered_at = now() where session_id = $1 and alert_id = any($2)",
+      [sessionId, rows.map((r) => r.alert_id)]);
+  }
+  return rows.map(rowToAlert);
+}
+
+export async function openAlerts(sessionId: string): Promise<AlertView[]> {
+  const { rows } = await pool.query(`${ALERT_VIEW_SQL} order by a.updated_at desc`, [sessionId]);
+  return rows.map(rowToAlert);
+}
+
+export async function feedback(m: Member, sessionId: string, alertId: string, fb: Feedback): Promise<void> {
+  await ensureSession(m, sessionId);
+  const { rowCount } = await pool.query(
+    "update alert_recipients set feedback = $3 where alert_id = $1 and session_id = $2", [alertId, sessionId, fb]);
+  if (!rowCount) throw new HttpError(404, "no such alert for this session");
+}
+
+// ---------- briefing and check ----------
+
+export async function briefing(m: Member, sessionId: string): Promise<Briefing> {
+  await ensureSession(m, sessionId);
+  const { rows: active } = await pool.query(
+    `${CARD_SELECT} join sessions s on s.id = c.session_id
+     where c.project_id = $1 and not c.hidden and not s.private and c.status not in ('merged','abandoned')
+       and s.last_seen > now() - interval '7 days'
+     order by c.updated_at desc limit 20`, [m.projectId]);
+  const { rows: merges } = await pool.query(
+    `select summary, areas, created_at from memory_events where project_id = $1 and kind = 'merge'
+     and created_at > now() - make_interval(days => $2) order by created_at desc limit 10`, [m.projectId, MEMORY_DAYS]);
+  return {
+    sessionId, me: m.handle,
+    activeEfforts: active.filter((r) => r.session_id !== sessionId).map((r) => ({
+      author: r.author, goal: r.goal, areas: r.areas, status: r.status, mine: r.member_id === m.memberId,
+    })),
+    recentMerges: merges.map((r) => ({ summary: r.summary, areas: r.areas, at: new Date(r.created_at).toISOString() })),
+    pendingAlerts: await takePending(sessionId),
+    hasCard: !!(await getCard(sessionId)),
+  };
+}
+
+export async function check(m: Member, req: CheckRequest): Promise<CheckResult> {
+  await ensureSession(m, req.sessionId);
+  const files = req.files ?? [];
+  const areas = uniq(files.map(areaOf)).filter((a) => a !== ".");
+  const { rows: others } = await pool.query(
+    `${CARD_SELECT} join sessions s on s.id = c.session_id
+     where c.project_id = $1 and c.session_id <> $2 and not c.hidden and not s.private
+       and c.status not in ('merged','abandoned')`, [m.projectId, req.sessionId]);
+
+  const claims = others.flatMap((r) => {
+    const hit = [...overlap(files, r.files), ...overlap(areas, r.areas).map((a: string) => `${a}/`)];
+    return hit.length ? [{ author: r.member_id === m.memberId ? "you (another session)" : r.author, goal: r.goal, overlap: uniq(hit) }] : [];
+  });
+  const contractChanges = (req.contracts ?? []).flatMap((name) =>
+    others.flatMap((r) => (r.contracts_changed as ContractChange[])
+      .filter((c) => contractsMatch(c.name, name))
+      .map((c) => ({ author: r.author, contract: c, status: r.status }))));
+
+  let similar: CheckResult["similar"] = [];
+  if (req.goal) {
+    const v = toVector(await embed(req.goal));
+    const { rows } = await pool.query(
+      `(select 'card' as kind, m.handle as author, c.goal, 1 - (c.embedding <=> $1) as similarity
+        from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
+        where c.project_id = $2 and c.session_id <> $3 and not c.hidden and not s.private and c.status not in ('merged','abandoned'))
+       union all
+       (select 'memory', e.author, e.summary, 1 - (e.embedding <=> $1) from memory_events e
+        where e.project_id = $2 and e.created_at > now() - make_interval(days => $4))
+       order by similarity desc limit 5`, [v, m.projectId, req.sessionId, MEMORY_DAYS]);
+    similar = rows.filter((r) => Number(r.similarity) >= 0.45)
+      .map((r) => ({ kind: r.kind, author: r.author, goal: r.goal, similarity: Number(Number(r.similarity).toFixed(2)) }));
+  }
+  return { claims, contractChanges, similar, recentMerges: await mergesTouching(m, req.sessionId, files), pendingAlerts: await takePending(req.sessionId) };
+}
+
+/**
+ * Teammates' merges in the memory window that touched any of these files. Each merge is reported
+ * once per session, so repeated edits to the same file stay quiet. The member's own merges are skipped.
+ */
+async function mergesTouching(m: Member, sessionId: string, files: string[]): Promise<CheckResult["recentMerges"]> {
+  if (!files.length) return [];
+  const { rows } = await pool.query(
+    `select e.id, e.author, e.summary, e.created_at, array(select unnest(e.files) intersect select unnest($3::text[])) as hit
+     from memory_events e, sessions s
+     where s.id = $2 and e.project_id = $1 and e.kind = 'merge' and e.author <> $4
+       and e.created_at > now() - make_interval(days => $5)
+       and e.files && $3::text[] and not (e.id = any(s.reported_merges))
+     order by e.created_at desc`, [m.projectId, sessionId, files, m.handle, MEMORY_DAYS]);
+  if (rows.length) {
+    await pool.query("update sessions set reported_merges = reported_merges || $2::uuid[] where id = $1", [sessionId, rows.map((r) => r.id)]);
+  }
+  return rows.map((r) => ({ author: r.author, summary: r.summary, files: r.hit, at: new Date(r.created_at).toISOString() }));
+}
+
+export async function listCards(m: Member): Promise<WorkCard[]> {
+  const { rows } = await pool.query(
+    `${CARD_SELECT} join sessions s on s.id = c.session_id where c.project_id = $1 and not c.hidden and not s.private
+     order by c.updated_at desc`, [m.projectId]);
+  return rows.map(rowToCard);
+}

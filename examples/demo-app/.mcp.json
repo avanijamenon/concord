@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "concord": {
+      "command": "node",
+      "args": ["../../packages/connector/bin/mcp.mjs"],
+      "env": {
+        "CONCORD_TOKEN": "${CONCORD_TOKEN}",
+        "CONCORD_URL": "${CONCORD_URL:-http://127.0.0.1:4317}"
+      }
+    }
+  }
+}
