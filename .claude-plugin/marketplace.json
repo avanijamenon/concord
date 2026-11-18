@@ -1,0 +1,16 @@
+{
+  "name": "concord",
+  "owner": {
+    "name": "Avanija Menon"
+  },
+  "metadata": {
+    "description": "Concord: catch duplicated and conflicting work across your team's AI coding sessions."
+  },
+  "plugins": [
+    {
+      "name": "concord",
+      "source": "./plugins/concord",
+      "description": "Catch duplicated and conflicting work across your team's AI coding sessions."
+    }
+  ]
+}

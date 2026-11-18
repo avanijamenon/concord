@@ -1,7 +1,8 @@
 // Claude Code hook entry point: `concord-hook` reads the hook event JSON on stdin.
 // Only derived data leaves: session id, repo-relative file paths. Never the prompt or transcript.
 import type { AlertView, Briefing, CheckResult } from "@concord/shared";
-import { call, relPath, CONCORD_TOKEN } from "./client.ts";
+import { call } from "./api.ts";
+import { relPath, resolve, type Context } from "./config.ts";
 import { formatAlerts, formatBriefing, formatCheck, guidance } from "./format.ts";
 
 interface HookInput {
@@ -16,10 +17,10 @@ interface HookInput {
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
-function editedFiles(h: HookInput): string[] {
+function editedFiles(ctx: Context, h: HookInput): string[] {
   if (!h.tool_name || !EDIT_TOOLS.has(h.tool_name)) return [];
   const p = h.tool_input?.file_path ?? h.tool_input?.notebook_path;
-  const rel = typeof p === "string" ? relPath(p, h.cwd) : null;
+  const rel = typeof p === "string" ? relPath(p, ctx.root, h.cwd) : null;
   return rel ? [rel] : [];
 }
 
@@ -28,17 +29,17 @@ function context(event: string, text: string) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } }));
 }
 
-async function handle(h: HookInput): Promise<void> {
+async function handle(ctx: Context, h: HookInput): Promise<void> {
   const sessionId = h.session_id;
   switch (h.hook_event_name) {
     case "SessionStart": {
-      const b = await call<Briefing>("/v1/sessions/briefing", { sessionId });
+      const b = await call<Briefing>(ctx, "/v1/sessions/briefing", { sessionId });
       context("SessionStart", `${guidance(sessionId)}\n\n${formatBriefing(b)}`);
       return;
     }
     case "UserPromptSubmit": {
       // Without a local summarizer, the agent keeps the card current; this only reminds and delivers alerts.
-      const b = await call<Briefing>("/v1/sessions/briefing", { sessionId });
+      const b = await call<Briefing>(ctx, "/v1/sessions/briefing", { sessionId });
       const lines = [formatAlerts(b.pendingAlerts)];
       lines.push(b.hasCard
         ? `Concord: if this request changes the session's goal or plan, the work card (session_id "${sessionId}") is due for an update.`
@@ -47,24 +48,24 @@ async function handle(h: HookInput): Promise<void> {
       return;
     }
     case "PreToolUse": {
-      const files = editedFiles(h);
+      const files = editedFiles(ctx, h);
       if (!files.length) return;
-      const r = await call<CheckResult>("/v1/check", { sessionId, files });
+      const r = await call<CheckResult>(ctx, "/v1/check", { sessionId, files });
       context("PreToolUse", formatCheck(r));
       return;
     }
     case "PostToolUse": {
-      const files = editedFiles(h);
+      const files = editedFiles(ctx, h);
       if (!files.length) return;
-      await call("/v1/files", { sessionId, files });
-      const { alerts } = await call<{ alerts: AlertView[] }>("/v1/alerts", { sessionId });
+      await call(ctx, "/v1/files", { sessionId, files });
+      const { alerts } = await call<{ alerts: AlertView[] }>(ctx, "/v1/alerts", { sessionId });
       context("PostToolUse", formatAlerts(alerts));
       return;
     }
     case "Stop": {
       // Decision/conflict alerts from the background judge are raised before the turn ends.
       if (h.stop_hook_active) return;
-      const { alerts } = await call<{ alerts: AlertView[] }>("/v1/alerts", { sessionId, tiers: ["decision", "conflict"] });
+      const { alerts } = await call<{ alerts: AlertView[] }>(ctx, "/v1/alerts", { sessionId, tiers: ["decision", "conflict"] });
       if (alerts.length) {
         process.stdout.write(JSON.stringify({
           decision: "block",
@@ -76,12 +77,19 @@ async function handle(h: HookInput): Promise<void> {
   }
 }
 
-let raw = "";
-for await (const chunk of process.stdin) raw += chunk;
-try {
-  if (CONCORD_TOKEN) await handle(JSON.parse(raw));
-} catch (err) {
-  // Fail open: never block the session because Concord is down.
-  process.stderr.write(`concord: ${(err as Error).message}\n`);
+export async function runHook(): Promise<void> {
+  let raw = "";
+  for await (const chunk of process.stdin) raw += chunk;
+  try {
+    const h: HookInput = JSON.parse(raw);
+    const r = resolve(h.cwd);
+    if (r.ok) await handle(r.ctx, h);
+    else if (r.reason === "not-logged-in" && h.hook_event_name === "SessionStart") {
+      // Tell the person once per session why Concord is silent; repos without .concord.json stay untouched.
+      context("SessionStart", `This repository uses Concord (project "${r.project}" on ${r.server}), but this machine is not signed in to it, so Concord is inactive for this session. The person can run \`concord join <invite-code> --github <username>\` to enable it.`);
+    }
+  } catch (err) {
+    // Fail open: never block the session because Concord is down.
+    process.stderr.write(`concord: ${(err as Error).message}\n`);
+  }
 }
-process.exit(0);

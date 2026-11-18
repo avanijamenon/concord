@@ -7,11 +7,20 @@ export function formatAlerts(alerts: AlertView[]): string {
     `[Concord ${LABEL[a.tier]}] ${a.message} (alert ${a.id}; confidence ${a.confidence.toFixed(2)})`).join("\n");
 }
 
-export function guidance(sessionId: string): string {
+/**
+ * Claude Code names MCP tools after the server's origin: `mcp__concord__…` when registered by
+ * `concord setup claude-code`, `mcp__plugin_concord_concord__…` when it comes from the plugin.
+ */
+export function toolPrefix(fromPlugin = !!process.env.CLAUDE_PLUGIN_ROOT): string {
+  return fromPlugin ? "mcp__plugin_concord_concord__" : "mcp__concord__";
+}
+
+export function guidance(sessionId: string, prefix = toolPrefix()): string {
+  const t = (name: string) => `${prefix}${name}`;
   return [
     `Concord session id: ${sessionId}.`,
     `Concord shares a short work card for this session with teammates (never the conversation), and warns about overlapping or conflicting work.`,
-    `Concord's tools come from the "concord" MCP server: mcp__concord__concord_check, mcp__concord__concord_update_card, mcp__concord__concord_alerts, mcp__concord__concord_feedback, mcp__concord__concord_briefing. If they are deferred, ToolSearch with "select:mcp__concord__concord_check,mcp__concord__concord_update_card" loads them.`,
+    `Concord's tools: ${["concord_check", "concord_update_card", "concord_alerts", "concord_feedback", "concord_briefing"].map(t).join(", ")}. If they are deferred, ToolSearch with "select:${t("concord_check")},${t("concord_update_card")}" loads them.`,
     `The work card is written by calling the concord_update_card tool with session_id "${sessionId}": goal in one or two neutral sentences (describe the work; do not quote the user), areas, files, contracts used (APIs, schema fields, shared types, config such as "Order.total" or "auth:jwt") and contracts changed with their kind (add/modify/rename/remove/replace). It is expected once the goal is clear, and again when the plan or status changes.`,
     `concord_check with a goal shows existing or merged work that looks similar, before code is written.`,
     `Alert tiers: INFO and HEADS-UP are for the agent to take into account quietly. DECISION and CONFLICT are meant to be raised with the person before continuing. Feedback on an alert goes through concord_feedback.`,

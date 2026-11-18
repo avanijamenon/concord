@@ -92,3 +92,31 @@ alter table sessions add column if not exists touched_files text[] not null defa
 
 -- Recent merges already reported to a session at edit time (so each is mentioned once).
 alter table sessions add column if not exists reported_merges uuid[] not null default '{}';
+
+-- Product auth: tokens are stored only as SHA-256 hashes; members have roles; teammates join via one-time invites.
+alter table members add column if not exists role text not null default 'member' check (role in ('admin','member'));
+alter table members add column if not exists token_hash text;
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_name = 'members' and column_name = 'token') then
+    update members set token_hash = encode(digest(token, 'sha256'), 'hex') where token_hash is null;
+    alter table members drop column token;
+  end if;
+end $$;
+alter table members alter column token_hash set not null;
+create unique index if not exists members_token_hash on members(token_hash);
+alter table members add column if not exists created_at timestamptz not null default now();
+
+create table if not exists invites (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references projects(id) on delete cascade,
+  code_hash text not null unique,
+  created_by uuid not null references members(id) on delete cascade,
+  expires_at timestamptz not null,
+  used_by uuid references members(id) on delete set null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+-- Placeholder cards the server creates when a session edits files without having shared a card.
+-- They carry files and areas only (no goal embedding), so they match on overlap, never as "duplicate".
+alter table work_cards add column if not exists auto boolean not null default false;

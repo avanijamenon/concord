@@ -9,11 +9,37 @@ clashes with a teammate's. See `Concord — Product Spec & Design Doc.pdf` for t
 | --- | --- |
 | `packages/shared` | Types shared by connector and server (work cards, alerts, check results) |
 | `packages/server` | Fastify API, Postgres + pgvector work graph, matcher (retrieve → judge → route), alert delivery |
-| `packages/connector` | Claude Code connector: `concord-hook` (SessionStart, UserPromptSubmit, Pre/PostToolUse, Stop) and `concord-mcp` (MCP tools) |
+| `packages/cli` | The `concord` CLI: account commands, `init`, `setup claude-code`, and the Claude Code connector (`concord hook`, `concord mcp`). Bundled into one file by `npm run build` |
+| `plugins/concord` | Claude Code plugin: the same bundle, wired as hooks + MCP server (the repo root is its marketplace) |
 | `examples/demo-app` | Tiny shop backend wired to Concord, for replaying the spec's scenarios |
 | `scripts/e2e.ts` | Replays scenarios 1–5 plus privacy checks through the real hook binary and MCP server |
 
-## Running it
+## Using Concord on a team
+
+Each person needs Node 20+ and the `concord` CLI (until it's published to npm, run `npm run build` here and use
+`node packages/cli/dist/concord.mjs`, or `npm link -w @concord/cli`).
+
+```bash
+# whoever sets it up, inside the repository
+concord project create acme-web --github <your-github-username>   # writes .concord.json — commit it
+concord invite                                                     # prints a one-time code per teammate
+
+# each teammate
+concord join <invite-code> --github <their-github-username>
+concord setup claude-code        # or: /plugin marketplace add avanijamenon/concord, then /plugin install concord@concord
+concord status                   # check what Concord sees from this directory
+```
+
+- **Per-user install, per-repo opt-in.** The hooks and MCP server are installed once per user, by
+  `concord setup claude-code` or the plugin. They do nothing in a repository without a `.concord.json`.
+- **Credentials** live in `~/.concord/credentials.json` (mode 600), keyed by server and project. The server
+  only stores SHA-256 hashes of tokens and invite codes. `CONCORD_TOKEN` and `CONCORD_URL` override them
+  (CI, tests).
+- **Handles are GitHub usernames**, so that merges from the GitHub integration line up with work cards.
+- **Fail open:** if the server is unreachable or you're signed out, sessions carry on. A signed-out session
+  gets a single note saying why Concord is inactive.
+
+## Developing Concord
 
 ```bash
 brew services start postgresql@17   # Postgres 17 + pgvector, installed via Homebrew
@@ -23,11 +49,12 @@ npm run seed                        # demo project + members ana, ben, cara, dev
 npm run server                      # http://127.0.0.1:4317 (first start downloads the ~25 MB embedding model)
 npm test                            # judge/router unit tests
 npm run e2e                         # scenario replay (wipes demo-project data)
+npm run build                       # bundle the CLI → packages/cli/dist and plugins/concord/dist
 ```
 
-To try it in a real Claude Code session, run `claude` inside `examples/demo-app` with one member's token
-from `.concord-local/tokens.json` in `CONCORD_TOKEN`. Use a different member's token in a second terminal
-to play a teammate.
+`examples/demo-app` has project-level hook and MCP config pointing at the local bundle. Run `claude` there with
+`CONCORD_TOKEN` set to one member's token from `.concord-local/tokens.json`. Use a different member's token in a
+second terminal to play a teammate. To test the plugin path instead, use `claude --plugin-dir plugins/concord`.
 
 ## Deviations from the spec in v0 (no model keys yet)
 
@@ -40,9 +67,11 @@ to play a teammate.
   tell a quiet rename (Info) from a breaking replacement (Conflict).
 - **Embeddings are local** (all-MiniLM-L6-v2 via transformers.js) and computed server-side from card goals only.
 - **The MCP tools take a `session_id`** because an MCP server can't see the Claude Code session id. The SessionStart
-  briefing gives the agent its id.
+  briefing gives the agent its id, along with the exact tool names. Those differ between `setup` (`mcp__concord__…`)
+  and the plugin (`mcp__plugin_concord_concord__…`), and this Claude Code version defers MCP tools until they are
+  named.
 - **Project memory** comes from `POST /v1/memory` and from cards that reach `merged`. There is no GitHub app yet.
-- **Project root** is set by a `.concord.json` marker (else the git root), so paths and areas are comparable across machines.
+- **Project root** is the directory holding `.concord.json`, so paths and areas are comparable across machines.
 - Matching runs synchronously on card updates (the rules judge is fast). The doc's async judge queue is for later.
 
 Not built yet: web app (project view, "shared about me" panel), GitHub integration, Codex/Cursor, symbol-level

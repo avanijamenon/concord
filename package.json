@@ -9,9 +9,11 @@
     "db:setup": "npm run -w @concord/server db:setup",
     "seed": "npm run -w @concord/server seed",
     "server": "npm run -w @concord/server start",
-    "typecheck": "tsc -p packages/shared && tsc -p packages/server && tsc -p packages/connector",
+    "typecheck": "tsc -p packages/shared && tsc -p packages/server && tsc -p packages/cli",
     "test": "npm run -w @concord/server test",
-    "e2e": "tsx scripts/e2e.ts"
+    "e2e": "tsx scripts/e2e.ts",
+    "build": "npm run -w @concord/cli build",
+    "concord": "node packages/cli/dist/concord.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

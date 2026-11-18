@@ -3,23 +3,34 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { CARD_STATUSES, CONTRACT_CHANGE_KINDS, type AlertView, type Briefing, type CheckResult, type WorkCard } from "@concord/shared";
-import { call, relPath } from "./client.ts";
+import { call } from "./api.ts";
+import { relPath, resolve, type Context } from "./config.ts";
 import { formatAlerts, formatBriefing, formatCheck } from "./format.ts";
 
-const cwd = process.cwd();
-const server = new McpServer({ name: "concord", version: "0.0.1" });
+export async function runMcp(version: string): Promise<void> {
+const cwd = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+const server = new McpServer({ name: "concord", version });
 const sessionId = z.string().describe("This session's Concord session id, from the SessionStart briefing.");
-const paths = (files: string[]) => files.map((f) => relPath(f, cwd)).filter((f): f is string => !!f);
+let ctx: Context;
+const paths = (files: string[]) => files.map((f) => relPath(f, ctx.root, cwd)).filter((f): f is string => !!f);
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t || "Nothing to report." }] });
 async function safe(fn: () => Promise<string>) {
+  // Resolved per call so `concord join` / `concord init` take effect without restarting the session.
+  const r = resolve(cwd);
+  if (!r.ok) {
+    return { ...text(r.reason === "no-project"
+      ? "This repository is not set up for Concord (no .concord.json). `concord init` sets it up."
+      : `Not signed in to Concord project "${r.project}" on ${r.server}. \`concord join <invite-code> --github <username>\` signs in.`), isError: true };
+  }
+  ctx = r.ctx;
   try { return text(await fn()); } catch (e) { return { ...text(`Concord unavailable: ${(e as Error).message}`), isError: true }; }
 }
 
 server.registerTool("concord_briefing", {
   description: "Active teammate efforts, recent merges and pending Concord alerts for this project.",
   inputSchema: { session_id: sessionId },
-}, ({ session_id }) => safe(async () => formatBriefing(await call<Briefing>("/v1/sessions/briefing", { sessionId: session_id }))));
+}, ({ session_id }) => safe(async () => formatBriefing(await call<Briefing>(ctx, "/v1/sessions/briefing", { sessionId: session_id }))));
 
 server.registerTool("concord_check", {
   description: "Check a goal, files or shared contracts against teammates' active work and recently merged work, before writing code.",
@@ -30,7 +41,7 @@ server.registerTool("concord_check", {
     contracts: z.array(z.string()).optional().describe('Shared contracts, e.g. "Order.total", "POST /api/login", "auth:jwt".'),
   },
 }, ({ session_id, goal, files, contracts }) => safe(async () => {
-  const r = await call<CheckResult>("/v1/check", { sessionId: session_id, goal, files: files && paths(files), contracts }, 5000);
+  const r = await call<CheckResult>(ctx, "/v1/check", { sessionId: session_id, goal, files: files && paths(files), contracts }, 5000);
   return formatCheck(r) || "No overlapping work found.";
 }));
 
@@ -48,7 +59,7 @@ server.registerTool("concord_update_card", {
     status: z.enum(CARD_STATUSES as [string, ...string[]]).default("exploring"),
   },
 }, (a) => safe(async () => {
-  const { card, alerts } = await call<{ card: WorkCard; alerts: AlertView[] }>("/v1/cards", {
+  const { card, alerts } = await call<{ card: WorkCard; alerts: AlertView[] }>(ctx, "/v1/cards", {
     sessionId: a.session_id,
     card: { goal: a.goal, areas: a.areas, files: paths(a.files), contractsUsed: a.contracts_used, contractsChanged: a.contracts_changed, status: a.status },
   }, 10000);
@@ -59,7 +70,7 @@ server.registerTool("concord_alerts", {
   description: "Concord alerts for this session. By default only new ones; all=true lists every open alert.",
   inputSchema: { session_id: sessionId, all: z.boolean().default(false) },
 }, ({ session_id, all }) => safe(async () => {
-  const { alerts } = await call<{ alerts: AlertView[] }>("/v1/alerts", { sessionId: session_id, all });
+  const { alerts } = await call<{ alerts: AlertView[] }>(ctx, "/v1/alerts", { sessionId: session_id, all });
   return formatAlerts(alerts) || "No alerts.";
 }));
 
@@ -71,8 +82,9 @@ server.registerTool("concord_feedback", {
     feedback: z.enum(["useful", "not_relevant", "known_fine"]),
   },
 }, ({ session_id, alert_id, feedback }) => safe(async () => {
-  await call("/v1/alerts/feedback", { sessionId: session_id, alertId: alert_id, feedback });
+  await call(ctx, "/v1/alerts/feedback", { sessionId: session_id, alertId: alert_id, feedback });
   return "Feedback recorded.";
 }));
 
 await server.connect(new StdioServerTransport());
+}

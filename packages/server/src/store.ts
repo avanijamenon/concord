@@ -4,11 +4,12 @@ import {
   type Feedback, type Tier, type WorkCard, type WorkCardInput,
 } from "@concord/shared";
 import { pool, toVector } from "./db/pool.ts";
+import { hashSecret } from "./secrets.ts";
 import { embed } from "./embed.ts";
 import { RulesJudge, contractsMatch, type Effort, type Judge } from "./judge.ts";
 import { route, tierRank } from "./router.ts";
 
-export interface Member { memberId: string; projectId: string; handle: string }
+export interface Member { memberId: string; projectId: string; handle: string; role: "admin" | "member" }
 
 const judge: Judge = new RulesJudge();
 const MEMORY_DAYS = Number(process.env.CONCORD_MEMORY_DAYS ?? 30);
@@ -20,8 +21,8 @@ const uniq = <T,>(xs: T[]) => [...new Set(xs)];
 export async function authenticate(token: string | undefined): Promise<Member | null> {
   if (!token) return null;
   const { rows } = await pool.query(
-    "select id as member_id, project_id, handle from members where token = $1", [token]);
-  return rows[0] ? { memberId: rows[0].member_id, projectId: rows[0].project_id, handle: rows[0].handle } : null;
+    "select id as member_id, project_id, handle, role from members where token_hash = $1", [hashSecret(token)]);
+  return rows[0] ? { memberId: rows[0].member_id, projectId: rows[0].project_id, handle: rows[0].handle, role: rows[0].role } : null;
 }
 
 export async function ensureSession(m: Member, sessionId: string, tool = "claude-code"): Promise<void> {
@@ -47,7 +48,7 @@ function rowToCard(r: any): WorkCard {
   return {
     id: r.id, sessionId: r.session_id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
     contractsUsed: r.contracts_used, contractsChanged: r.contracts_changed, status: r.status,
-    hidden: r.hidden, updatedAt: new Date(r.updated_at).toISOString(),
+    hidden: r.hidden, auto: r.auto, updatedAt: new Date(r.updated_at).toISOString(),
   };
 }
 
@@ -64,14 +65,14 @@ export async function upsertCard(m: Member, sessionId: string, input: WorkCardIn
   const { rows: [s] } = await pool.query("select touched_files from sessions where id = $1", [sessionId]);
   const files = uniq([...input.files, ...(prev?.files ?? []), ...s.touched_files]);
   const areas = uniq([...input.areas, ...files.map(areaOf)]).filter((a) => a !== ".");
-  const embedding = prev && prev.goal === input.goal ? undefined : await embed(input.goal);
+  const embedding = prev && !prev.auto && prev.goal === input.goal ? undefined : await embed(input.goal);
 
   const { rows } = await pool.query(
     `insert into work_cards (session_id, project_id, member_id, goal, areas, files, contracts_used, contracts_changed, status, embedding)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
      on conflict (session_id) do update set goal = excluded.goal, areas = excluded.areas, files = excluded.files,
        contracts_used = excluded.contracts_used, contracts_changed = excluded.contracts_changed, status = excluded.status,
-       embedding = coalesce($11::vector, work_cards.embedding), updated_at = now()
+       embedding = coalesce($11::vector, work_cards.embedding), auto = false, updated_at = now()
      returning id`,
     [sessionId, m.projectId, m.memberId, input.goal, areas, files, input.contractsUsed,
       JSON.stringify(input.contractsChanged), input.status, toVector(embedding ?? null), toVector(embedding ?? null)]);
@@ -85,20 +86,35 @@ export async function upsertCard(m: Member, sessionId: string, input: WorkCardIn
   return (await getCard(sessionId))!;
 }
 
-/** Record a file the session touched; re-match if it pulls the card into a new area (drift). */
+const placeholderGoal = (areas: string[]) =>
+  `Unspecified work in ${areas.length ? areas.join(", ") : "the project root"} (no summary shared yet).`;
+
+/**
+ * Record files the session edited. A session that edits without having shared a card gets a placeholder card
+ * (files and areas only), so its teammates still see overlap. Re-matches when the work reaches a new area (drift).
+ */
 export async function touchFiles(m: Member, sessionId: string, files: string[]): Promise<void> {
   await ensureSession(m, sessionId);
   const card = await getCard(sessionId);
   if (!card) {
-    await pool.query("update sessions set touched_files = (select array(select distinct unnest(touched_files || $2::text[]))) where id = $1", [sessionId, files]);
+    const { rows: [s] } = await pool.query(
+      "update sessions set touched_files = (select array(select distinct unnest(touched_files || $2::text[]))) where id = $1 returning touched_files, private",
+      [sessionId, files]);
+    const areas = uniq((s.touched_files as string[]).map(areaOf)).filter((a) => a !== ".");
+    const { rows } = await pool.query(
+      `insert into work_cards (session_id, project_id, member_id, goal, areas, files, status, auto)
+       values ($1, $2, $3, $4, $5, $6, 'building', true) on conflict (session_id) do nothing returning id`,
+      [sessionId, m.projectId, m.memberId, placeholderGoal(areas), areas, s.touched_files]);
+    if (rows[0]) await runMatcher(rows[0].id);
     return;
   }
   const newFiles = files.filter((f) => !card.files.includes(f));
   if (!newFiles.length) return;
-  const newAreas = newFiles.map(areaOf).filter((a) => a !== "." && !card.areas.includes(a));
+  const newAreas = uniq(newFiles.map(areaOf).filter((a) => a !== "." && !card.areas.includes(a)));
   await pool.query(
-    "update work_cards set files = files || $2::text[], areas = areas || $3::text[], updated_at = now() where id = $1",
-    [card.id, newFiles, uniq(newAreas)]);
+    `update work_cards set files = files || $2::text[], areas = areas || $3::text[],
+       goal = case when auto then $4 else goal end, updated_at = now() where id = $1`,
+    [card.id, newFiles, newAreas, placeholderGoal([...card.areas, ...newAreas])]);
   if (newAreas.length) await runMatcher(card.id);
 }
 
@@ -286,7 +302,7 @@ export async function briefing(m: Member, sessionId: string): Promise<Briefing> 
     })),
     recentMerges: merges.map((r) => ({ summary: r.summary, areas: r.areas, at: new Date(r.created_at).toISOString() })),
     pendingAlerts: await takePending(sessionId),
-    hasCard: !!(await getCard(sessionId)),
+    hasCard: !!(await getCard(sessionId).then((c) => c && !c.auto)),
   };
 }
 

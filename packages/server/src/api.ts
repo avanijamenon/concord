@@ -2,6 +2,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { CARD_STATUSES, CONTRACT_CHANGE_KINDS } from "@concord/shared";
 import * as store from "./store.ts";
+import * as accounts from "./accounts.ts";
 
 const contractChange = z.object({ name: z.string().min(1), kind: z.enum(CONTRACT_CHANGE_KINDS as [string, ...string[]]), to: z.string().optional() });
 const cardInput = z.object({
@@ -31,7 +32,20 @@ export function buildApi() {
     return reply.code(500).send({ error: "internal error" });
   });
 
-  app.get("/health", async () => ({ ok: true }));
+  app.get("/health", async () => ({ ok: true, service: "concord", apiVersion: 1 }));
+
+  // ---- accounts (project creation and joining are unauthenticated; everything else needs a token) ----
+  app.post("/v1/projects", async (req) => {
+    const { name, handle } = z.object({ name: z.string(), handle: z.string() }).parse(req.body);
+    return accounts.createProject(name, handle);
+  });
+  app.post("/v1/join", async (req) => {
+    const { code, handle } = z.object({ code: z.string().min(10), handle: z.string() }).parse(req.body);
+    return accounts.join(code, handle);
+  });
+  app.post("/v1/invites", async (req) => accounts.createInvite(await member(req)));
+  app.get("/v1/me", async (req) => accounts.me(await member(req)));
+  app.get("/v1/members", async (req) => ({ members: await accounts.listMembers(await member(req)) }));
 
   app.post("/v1/sessions/briefing", async (req) => {
     const { sessionId } = sessionBody.parse(req.body);

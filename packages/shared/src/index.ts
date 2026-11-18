@@ -31,6 +31,8 @@ export interface WorkCard extends WorkCardInput {
   sessionId: string;
   author: string;
   hidden: boolean;
+  /** True for a placeholder the server created because the session edited files without sharing a card. */
+  auto: boolean;
   updatedAt: string;
 }
 

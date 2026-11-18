@@ -19,7 +19,7 @@ await db.query("truncate alerts, alert_recipients, memory_events, work_cards, se
 await db.end();
 
 function hook(who: string, input: Record<string, unknown>): any {
-  const r = spawnSync("node", [`${root}packages/connector/bin/hook.mjs`], {
+  const r = spawnSync("node", [`${root}packages/cli/dist/concord.mjs`, "hook"], {
     input: JSON.stringify({ cwd: demo, ...input }),
     env: { ...process.env, CONCORD_TOKEN: tokens[who], CONCORD_URL: URL_ },
     encoding: "utf8",
@@ -32,7 +32,7 @@ const ctx = (out: any) => out?.hookSpecificOutput?.additionalContext ?? "";
 async function mcp(who: string) {
   const client = new Client({ name: "e2e", version: "0" });
   await client.connect(new StdioClientTransport({
-    command: "node", args: [`${root}packages/connector/bin/mcp.mjs`], cwd: demo,
+    command: "node", args: [`${root}packages/cli/dist/concord.mjs`, "mcp"], cwd: demo,
     env: { ...process.env, CONCORD_TOKEN: tokens[who], CONCORD_URL: URL_ } as Record<string, string>,
   }));
   return async (tool: string, args: Record<string, unknown>) => {
@@ -152,6 +152,24 @@ const benAlerts = await ben("concord_alerts", { session_id: "ben-2" });
 show("Ben concord_alerts after Ana's edit", benAlerts);
 assert.match(benAlerts, /HEADS-UP/);
 
+step("Placeholder card — a session that edits without sharing a card is still visible");
+hook("cara", { session_id: "cara-4", hook_event_name: "SessionStart", source: "startup" });
+hook("cara", {
+  session_id: "cara-4", hook_event_name: "PostToolUse", tool_name: "Write",
+  tool_input: { file_path: `${demo}/src/billing/tax.ts` }, tool_response: {},
+});
+const benSees = await ben("concord_alerts", { session_id: "ben-2" });
+show("Ben concord_alerts after Cara's card-less edit in billing", benSees);
+assert.match(benSees, /HEADS-UP\] cara is also active here/);
+const caraPrompt = ctx(hook("cara", { session_id: "cara-4", hook_event_name: "UserPromptSubmit" }));
+assert.match(caraPrompt, /has no work card yet/, "a placeholder still asks the agent for a real card");
+await cara("concord_update_card", { session_id: "cara-4", goal: "Add sales tax calculation to invoices", areas: ["src/billing"], status: "building" });
+const cards = await (await fetch(`${URL_}/v1/cards`, { headers: { authorization: `Bearer ${tokens.cara}` } })).json() as any;
+const c4 = cards.cards.find((c: any) => c.goal.includes("sales tax"));
+assert.equal(c4.auto, false);
+assert.ok(c4.files.includes("src/billing/tax.ts"), "the real card keeps the files the placeholder collected");
+console.log("placeholder visible, then replaced by the real card ✓");
+
 step("Privacy — a private session shares nothing");
 hook("cara", { session_id: "cara-3", hook_event_name: "SessionStart", source: "startup" });
 await fetch(`${URL_}/v1/sessions/private`, {
@@ -159,8 +177,14 @@ await fetch(`${URL_}/v1/sessions/private`, {
   body: JSON.stringify({ sessionId: "cara-3", private: true }),
 });
 await cara("concord_update_card", { session_id: "cara-3", goal: "Reshape billing invoices for multi-currency support", areas: ["src/billing"], status: "exploring" });
+hook("cara", {
+  session_id: "cara-3", hook_event_name: "PostToolUse", tool_name: "Edit",
+  tool_input: { file_path: `${demo}/src/billing/invoice.ts` }, tool_response: {},
+});
 const benAfter = await ben("concord_alerts", { session_id: "ben-2", all: true });
-assert.doesNotMatch(benAfter, /cara/i);
+// Cara's public session (cara-4) legitimately overlaps; nothing from the private one may appear.
+assert.equal(benAfter.match(/cara/gi)?.length ?? 0, 1, "only cara's public session is visible");
+assert.doesNotMatch(benAfter, /multi-currency|started similar work/);
 const briefing = ctx(hook("dev", { session_id: "dev-3", hook_event_name: "SessionStart", source: "startup" }));
 assert.doesNotMatch(briefing, /multi-currency/);
 console.log("private session hidden from alerts and briefings ✓");

@@ -1,0 +1,20 @@
+{
+  "name": "@concord/cli",
+  "version": "0.1.0",
+  "description": "Catch duplicated and conflicting work across your team's AI coding sessions",
+  "private": true,
+  "type": "module",
+  "bin": { "concord": "./dist/concord.mjs" },
+  "files": ["dist"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@concord/shared": "*",
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}
