@@ -22645,6 +22645,7 @@ init_api();
 init_config();
 import { parseArgs } from "node:util";
 import { writeFileSync as writeFileSync3 } from "node:fs";
+import { spawn } from "node:child_process";
 import path3 from "node:path";
 
 // src/setup.ts
@@ -22760,6 +22761,10 @@ Getting started
 Team
   concord invite                                      Create a one-time invite code (admins)
   concord members                                     List project members
+
+GitHub
+  concord github connect                              Install the Concord GitHub App for this project (admins)
+  concord github status                               Show connected GitHub accounts and recent merges
 
 Other
   concord status                                      Show what Concord sees from this directory
@@ -22900,6 +22905,34 @@ async function main(argv) {
     }
     case "status":
       return status();
+    case "github": {
+      const ctx = requireContext();
+      if (positionals[0] === "connect") {
+        const r = await request(ctx.server, "/v1/github/connect", { token: ctx.token, body: {} });
+        out(`Connect GitHub to "${ctx.project}": open this link (valid for 15 minutes, single use)
+
+  ${r.url}
+`);
+        out(`Install the "${r.app}" app on the account that owns your repositories and pick the repos to include.`);
+        out(`Merges then count for "${ctx.project}" from every repo whose default branch has a ${PROJECT_FILE} naming it.`);
+        openBrowser(r.url);
+        return 0;
+      }
+      if (positionals[0] === "status") {
+        const r = await request(ctx.server, "/v1/github", { token: ctx.token });
+        if (!r.configured) {
+          out(`This server has no GitHub App configured.`);
+          return 0;
+        }
+        out(`GitHub App:   ${r.app} (${r.appUrl})`);
+        if (!r.installations.length) out(`Connected:    none yet (an admin runs \`concord github connect\`)`);
+        for (const i of r.installations) out(`Connected:    ${i.account} (by ${i.linkedBy}, ${i.at.slice(0, 10)})`);
+        if (r.recent.length) out(`Recent:`);
+        for (const e of r.recent) out(`  ${e.at.slice(0, 10)} ${e.kind.padEnd(6)} ${e.author.padEnd(16)} ${e.summary}${e.reverted ? " [reverted]" : ""}`);
+        return 0;
+      }
+      throw new UsageError("usage: concord github connect | concord github status");
+    }
     case "setup": {
       if (positionals[0] !== "claude-code") throw new UsageError("usage: concord setup claude-code [--remove]");
       if (flags.remove) {
@@ -22911,6 +22944,15 @@ async function main(argv) {
     }
     default:
       throw new UsageError(`unknown command "${cmd}". Run \`concord help\`.`);
+  }
+}
+function openBrowser(url) {
+  if (process.env.CONCORD_NO_BROWSER || !process.stdout.isTTY) return;
+  const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+  try {
+    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {
+    }).unref();
+  } catch {
   }
 }
 function requireContext() {

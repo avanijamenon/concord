@@ -13,6 +13,8 @@ clashes with a teammate's. See `Concord — Product Spec & Design Doc.pdf` for t
 | `plugins/concord` | Claude Code plugin: the same bundle, wired as hooks + MCP server (the repo root is its marketplace) |
 | `examples/demo-app` | Tiny shop backend wired to Concord, for replaying the spec's scenarios |
 | `scripts/e2e.ts` | Replays scenarios 1–5 plus privacy checks through the real hook binary and MCP server |
+| `scripts/github-e2e.ts` | Tests the GitHub App integration (linking, webhooks, reverts) against a fake GitHub |
+| `scripts/github-register.ts` | Registers a Concord GitHub App through GitHub's manifest flow |
 
 ## Using Concord on a team
 
@@ -36,6 +38,11 @@ concord status                   # check what Concord sees from this directory
   only stores SHA-256 hashes of tokens and invite codes. `CONCORD_TOKEN` and `CONCORD_URL` override them
   (CI, tests).
 - **Handles are GitHub usernames**, so that merges from the GitHub integration line up with work cards.
+- **GitHub:** an admin runs `concord github connect` and installs the Concord GitHub App. After that, merged pull
+  requests (and GitHub's "Revert" PRs) from repos whose default branch has a `.concord.json` naming the project
+  become project memory. A merge closes the author's active card when the PR covers at least half of its files,
+  and teammates whose active work looks like the merge are told straight away. `concord github status` shows
+  what's connected.
 - **Fail open:** if the server is unreachable or you're signed out, sessions carry on. A signed-out session
   gets a single note saying why Concord is inactive.
 
@@ -49,12 +56,28 @@ npm run seed                        # demo project + members ana, ben, cara, dev
 npm run server                      # http://127.0.0.1:4317 (first start downloads the ~25 MB embedding model)
 npm test                            # judge/router unit tests
 npm run e2e                         # scenario replay (wipes demo-project data)
+npm run e2e:github                  # GitHub App integration against a fake GitHub (own server on :4318)
 npm run build                       # bundle the CLI → packages/cli/dist and plugins/concord/dist
 ```
 
 `examples/demo-app` has project-level hook and MCP config pointing at the local bundle. Run `claude` there with
 `CONCORD_TOKEN` set to one member's token from `.concord-local/tokens.json`. Use a different member's token in a
 second terminal to play a teammate. To test the plugin path instead, use `claude --plugin-dir plugins/concord`.
+
+### Trying the GitHub App for real
+
+GitHub has to reach the webhook, so in development forward it through a channel such as [smee.io](https://smee.io):
+
+```bash
+npx smee-client --url https://smee.io/<channel> --target http://127.0.0.1:4317/github/webhook
+npm run github:register -- --webhook-url https://smee.io/<channel>   # creates the app on your GitHub account
+npm run server                                                       # restart: picks up .concord-local/github-app.json
+concord github connect                                               # as a project admin, inside the repo
+```
+
+The install callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In production, set
+`GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`,
+`GITHUB_PRIVATE_KEY` and `CONCORD_PUBLIC_URL` instead of using the file.
 
 ## Deviations from the spec in v0 (no model keys yet)
 
@@ -70,9 +93,11 @@ second terminal to play a teammate. To test the plugin path instead, use `claude
   briefing gives the agent its id, along with the exact tool names. Those differ between `setup` (`mcp__concord__…`)
   and the plugin (`mcp__plugin_concord_concord__…`), and this Claude Code version defers MCP tools until they are
   named.
-- **Project memory** comes from `POST /v1/memory` and from cards that reach `merged`. There is no GitHub app yet.
+- **Project memory** comes from the GitHub App (merged PRs into the default branch, and reverts), from cards that
+  reach `merged`, and from `POST /v1/memory`. Direct pushes to the default branch without a PR aren't recorded yet.
+  The app asks for `contents: read` only to read `.concord.json`.
 - **Project root** is the directory holding `.concord.json`, so paths and areas are comparable across machines.
 - Matching runs synchronously on card updates (the rules judge is fast). The doc's async judge queue is for later.
 
-Not built yet: web app (project view, "shared about me" panel), GitHub integration, Codex/Cursor, symbol-level
+Not built yet: web app (project view, "shared about me" panel), GitLab, Codex/Cursor, symbol-level
 code facts, feedback-tuned thresholds, snooze/mute.

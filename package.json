@@ -12,6 +12,8 @@
     "typecheck": "tsc -p packages/shared && tsc -p packages/server && tsc -p packages/cli",
     "test": "npm run -w @concord/server test",
     "e2e": "tsx scripts/e2e.ts",
+    "e2e:github": "tsx scripts/github-e2e.ts",
+    "github:register": "tsx scripts/github-register.ts",
     "build": "npm run -w @concord/cli build",
     "concord": "node packages/cli/dist/concord.mjs"
   },

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { CARD_STATUSES, CONTRACT_CHANGE_KINDS } from "@concord/shared";
 import * as store from "./store.ts";
 import * as accounts from "./accounts.ts";
+import * as github from "./github.ts";
 
 const contractChange = z.object({ name: z.string().min(1), kind: z.enum(CONTRACT_CHANGE_KINDS as [string, ...string[]]), to: z.string().optional() });
 const cardInput = z.object({
@@ -14,6 +15,8 @@ const cardInput = z.object({
   status: z.enum(CARD_STATUSES as [string, ...string[]]).default("exploring"),
 });
 const sessionBody = z.object({ sessionId: z.string().min(1) });
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
 export function buildApi() {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
@@ -95,7 +98,49 @@ export function buildApi() {
     return { ok: true };
   });
 
-  // Project memory. Stand-in for the GitHub app until it exists.
+  // ---- GitHub App: merged PRs and reverts become project memory ----
+  app.post("/v1/github/connect", async (req) => github.startLink(await member(req)));
+  app.get("/v1/github", async (req) => github.status(await member(req)));
+
+  // Browser pages for the install flow. Errors are shown as a page, not JSON.
+  const page = (title: string, text: string) =>
+    `<!doctype html><meta charset="utf-8"><title>${esc(title)}</title>` +
+    `<body style="font:16px/1.5 system-ui;max-width:36rem;margin:4rem auto;padding:0 1rem"><h1>${esc(title)}</h1><p>${esc(text)}</p></body>`;
+  const browserError = (reply: any, err: unknown) => {
+    const status = err instanceof store.HttpError ? err.status : 500;
+    if (status === 500) app.log.error(err);
+    return reply.code(status).type("text/html").header("set-cookie", github.clearStateCookie)
+      .send(page("Couldn't connect GitHub", status === 500 ? "Something went wrong on the Concord server." : (err as Error).message));
+  };
+  app.get("/github/connect", async (req, reply) => {
+    try {
+      const { location, cookie } = await github.connectRedirect((req.query as any).state);
+      return reply.header("set-cookie", cookie).redirect(location);
+    } catch (e) { return browserError(reply, e); }
+  });
+  app.get("/github/callback", async (req, reply) => {
+    const q = req.query as Record<string, string | undefined>;
+    try {
+      const r = await github.completeLink({
+        state: github.stateFromCookie(req.headers.cookie) ?? q.state, code: q.code, installationId: q.installation_id,
+      });
+      return reply.type("text/html").header("set-cookie", github.clearStateCookie).send(page("GitHub connected",
+        `${r.account} is connected to the Concord project "${r.project}". Merged pull requests from repositories that ` +
+        `commit a .concord.json naming "${r.project}" now feed its project memory. You can close this tab.`));
+    } catch (e) { return browserError(reply, e); }
+  });
+
+  // Webhooks need the exact bytes GitHub signed, so this scope keeps JSON bodies raw.
+  app.register(async (scope) => {
+    scope.addContentTypeParser("application/json", { parseAs: "buffer", bodyLimit: 25 * 1024 * 1024 }, (_req, body, done) => done(null, body));
+    scope.post("/github/webhook", async (req, reply) => {
+      const outcome = await github.handleWebhook(req.headers, req.body as Buffer);
+      req.log.info({ delivery: req.headers["x-github-delivery"], ...outcome }, "github webhook");
+      return reply.code(outcome.handled ? 200 : 202).send(outcome);
+    });
+  });
+
+  // Project memory recorded by hand (decisions, abandoned attempts, merges from outside GitHub).
   app.post("/v1/memory", async (req) => {
     const ev = z.object({
       kind: z.enum(["merge", "revert", "decision", "abandonment"]), author: z.string().optional(),

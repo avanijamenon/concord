@@ -6,7 +6,7 @@ import {
 import { pool, toVector } from "./db/pool.ts";
 import { hashSecret } from "./secrets.ts";
 import { embed } from "./embed.ts";
-import { RulesJudge, contractsMatch, type Effort, type Judge } from "./judge.ts";
+import { RulesJudge, contractsMatch, type Effort, type Judge, type Verdict } from "./judge.ts";
 import { route, tierRank } from "./router.ts";
 
 export interface Member { memberId: string; projectId: string; handle: string; role: "admin" | "member" }
@@ -170,7 +170,7 @@ async function retrieve(cardId: string): Promise<{ me: Candidate; candidates: Ca
   const { rows: mems } = await pool.query(
     `select e.*, 1 - (e.embedding <=> (select embedding from work_cards where id = $1)) as similarity
      from memory_events e
-     where e.project_id = $2 and e.kind = 'merge' and e.created_at > now() - make_interval(days => $3)
+     where e.project_id = $2 and e.kind = 'merge' and e.reverted_at is null and e.created_at > now() - make_interval(days => $3)
        and (e.source_card is null or e.source_card <> $1)`, [cardId, me.project_id, MEMORY_DAYS]);
 
   const candidates: Candidate[] = [
@@ -204,35 +204,71 @@ export async function runMatcher(cardId: string): Promise<void> {
       sharedFiles: overlap(me.files, other.files),
       sharedAreas: overlap(me.areas, other.areas),
     });
-    const pairKey = other.kind === "memory" ? `${me.id}:m:${other.id}` : [me.id, other.id].sort().join(":");
-    const routing = route(verdict, me, other, me.startedAt >= other.startedAt);
+    await recordPair(projectId, me, other, verdict);
+  }
+}
 
-    if (!routing) {
-      await pool.query("update alerts set state = 'resolved', updated_at = now() where pair_key = $1 and state = 'open'", [pairKey]);
-      continue;
-    }
+/** Persist one judged pair: open, update or resolve its alert and queue it for each recipient. `me` is always a card. */
+async function recordPair(projectId: string, me: Candidate, other: Candidate, verdict: Verdict): Promise<void> {
+  const pairKey = other.kind === "memory" ? `${me.id}:m:${other.id}` : [me.id, other.id].sort().join(":");
+  const routing = route(verdict, me, other, me.startedAt >= other.startedAt);
 
-    const { rows: [alert] } = await pool.query(
-      `insert into alerts (project_id, card_a, card_b, memory_b, pair_key, relationship, tier, confidence, rationale)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-       on conflict (pair_key) do update set relationship = excluded.relationship, tier = excluded.tier,
-         confidence = excluded.confidence, rationale = excluded.rationale, updated_at = now(),
-         state = case when alerts.state = 'resolved' then 'open' else alerts.state end
-       returning id`,
-      [projectId, me.id, other.kind === "card" ? other.id : null, other.kind === "memory" ? other.id : null,
-        pairKey, verdict.relationship, routing.tier, verdict.confidence, verdict.rationale]);
+  if (!routing) {
+    await pool.query("update alerts set state = 'resolved', updated_at = now() where pair_key = $1 and state = 'open'", [pairKey]);
+    return;
+  }
 
-    for (const r of routing.recipients) {
-      const cardOfRecipient = r.side === "a" ? me.id : other.id;
-      // A follow-up only re-notifies when it escalates the tier; otherwise it updates the existing alert quietly.
-      await pool.query(
-        `insert into alert_recipients (alert_id, session_id, card_id, tier, message)
-         select $1, c.session_id, c.id, $3, $4 from work_cards c where c.id = $2
-         on conflict (alert_id, session_id) do update set message = excluded.message, tier = excluded.tier,
-           delivered_at = case when $5::int > (case alert_recipients.tier when 'info' then 0 when 'heads_up' then 1 when 'decision' then 2 else 3 end)
-                               then null else alert_recipients.delivered_at end`,
-        [alert.id, cardOfRecipient, r.tier, r.message, tierRank(r.tier)]);
-    }
+  const { rows: [alert] } = await pool.query(
+    `insert into alerts (project_id, card_a, card_b, memory_b, pair_key, relationship, tier, confidence, rationale)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+     on conflict (pair_key) do update set relationship = excluded.relationship, tier = excluded.tier,
+       confidence = excluded.confidence, rationale = excluded.rationale, updated_at = now(),
+       state = case when alerts.state = 'resolved' then 'open' else alerts.state end
+     returning id`,
+    [projectId, me.id, other.kind === "card" ? other.id : null, other.kind === "memory" ? other.id : null,
+      pairKey, verdict.relationship, routing.tier, verdict.confidence, verdict.rationale]);
+
+  for (const r of routing.recipients) {
+    const cardOfRecipient = r.side === "a" ? me.id : other.id;
+    // A follow-up only re-notifies when it escalates the tier; otherwise it updates the existing alert quietly.
+    await pool.query(
+      `insert into alert_recipients (alert_id, session_id, card_id, tier, message)
+       select $1, c.session_id, c.id, $3, $4 from work_cards c where c.id = $2
+       on conflict (alert_id, session_id) do update set message = excluded.message, tier = excluded.tier,
+         delivered_at = case when $5::int > (case alert_recipients.tier when 'info' then 0 when 'heads_up' then 1 when 'decision' then 2 else 3 end)
+                             then null else alert_recipients.delivered_at end`,
+      [alert.id, cardOfRecipient, r.tier, r.message, tierRank(r.tier)]);
+  }
+}
+
+/**
+ * A teammate's merge just landed (spec moment 4): compare it with every active card it could affect.
+ * The merge author's own cards are skipped; they already know about their own work.
+ */
+export async function matchMemory(memoryId: string): Promise<void> {
+  const { rows: [e] } = await pool.query("select * from memory_events where id = $1", [memoryId]);
+  if (!e || e.kind !== "merge" || e.reverted_at) return;
+  const mem: Candidate = {
+    kind: "memory", id: e.id, author: e.author, goal: e.summary, areas: e.areas, files: e.files,
+    contractsUsed: [], contractsChanged: e.contracts_changed, status: "merged", similarity: 1, startedAt: e.created_at,
+  };
+  const { rows: cards } = await pool.query(
+    `select c.*, m.handle as author, s.started_at, 1 - (c.embedding <=> $2) as similarity
+     from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
+     where c.project_id = $1 and not c.hidden and not s.private and c.status not in ('merged', 'abandoned')
+       and m.handle <> $3`, [e.project_id, e.embedding, e.author]);
+  for (const r of cards) {
+    const card: Candidate = {
+      kind: "card", id: r.id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
+      contractsUsed: r.contracts_used, contractsChanged: r.contracts_changed, status: r.status,
+      similarity: 1, startedAt: r.started_at,
+    };
+    const similarity = Number(r.similarity ?? 0);
+    if (similarity < RETRIEVE_MIN_SIMILARITY && !sharesContract(card, mem)) continue;
+    const verdict = await judge.judge(card, mem, {
+      goalSimilarity: similarity, sharedFiles: overlap(card.files, mem.files), sharedAreas: overlap(card.areas, mem.areas),
+    });
+    await recordPair(e.project_id, card, mem, verdict);
   }
 }
 
@@ -293,7 +329,7 @@ export async function briefing(m: Member, sessionId: string): Promise<Briefing> 
        and s.last_seen > now() - interval '7 days'
      order by c.updated_at desc limit 20`, [m.projectId]);
   const { rows: merges } = await pool.query(
-    `select summary, areas, created_at from memory_events where project_id = $1 and kind = 'merge'
+    `select summary, areas, created_at from memory_events where project_id = $1 and kind = 'merge' and reverted_at is null
      and created_at > now() - make_interval(days => $2) order by created_at desc limit 10`, [m.projectId, MEMORY_DAYS]);
   return {
     sessionId, me: m.handle,
@@ -333,7 +369,7 @@ export async function check(m: Member, req: CheckRequest): Promise<CheckResult> 
         where c.project_id = $2 and c.session_id <> $3 and not c.hidden and not s.private and c.status not in ('merged','abandoned'))
        union all
        (select 'memory', e.author, e.summary, 1 - (e.embedding <=> $1) from memory_events e
-        where e.project_id = $2 and e.created_at > now() - make_interval(days => $4))
+        where e.project_id = $2 and e.kind = 'merge' and e.reverted_at is null and e.created_at > now() - make_interval(days => $4))
        order by similarity desc limit 5`, [v, m.projectId, req.sessionId, MEMORY_DAYS]);
     similar = rows.filter((r) => Number(r.similarity) >= 0.45)
       .map((r) => ({ kind: r.kind, author: r.author, goal: r.goal, similarity: Number(Number(r.similarity).toFixed(2)) }));
@@ -350,7 +386,7 @@ async function mergesTouching(m: Member, sessionId: string, files: string[]): Pr
   const { rows } = await pool.query(
     `select e.id, e.author, e.summary, e.created_at, array(select unnest(e.files) intersect select unnest($3::text[])) as hit
      from memory_events e, sessions s
-     where s.id = $2 and e.project_id = $1 and e.kind = 'merge' and e.author <> $4
+     where s.id = $2 and e.project_id = $1 and e.kind = 'merge' and e.reverted_at is null and e.author <> $4
        and e.created_at > now() - make_interval(days => $5)
        and e.files && $3::text[] and not (e.id = any(s.reported_merges))
      order by e.created_at desc`, [m.projectId, sessionId, files, m.handle, MEMORY_DAYS]);

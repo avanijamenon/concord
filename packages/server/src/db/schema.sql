@@ -120,3 +120,27 @@ create table if not exists invites (
 -- Placeholder cards the server creates when a session edits files without having shared a card.
 -- They carry files and areas only (no goal embedding), so they match on overlap, never as "duplicate".
 alter table work_cards add column if not exists auto boolean not null default false;
+
+-- GitHub App integration. An installation is bound to a project only through the `concord github connect` flow,
+-- which proves the GitHub user can see that installation. A repo then opts in by committing .concord.json.
+create table if not exists github_installations (
+  installation_id bigint not null,
+  project_id uuid not null references projects(id) on delete cascade,
+  account_login text not null,
+  linked_by uuid references members(id) on delete set null,
+  github_user text,
+  created_at timestamptz not null default now(),
+  primary key (installation_id, project_id)
+);
+
+create table if not exists github_link_states (
+  state_hash text primary key,
+  project_id uuid not null references projects(id) on delete cascade,
+  member_id uuid not null references members(id) on delete cascade,
+  expires_at timestamptz not null
+);
+
+-- Merges from GitHub are idempotent per PR (webhooks are redelivered), and a revert marks the merge it undoes.
+alter table memory_events add column if not exists external_id text;
+alter table memory_events add column if not exists reverted_at timestamptz;
+create unique index if not exists memory_events_external on memory_events(project_id, external_id);
