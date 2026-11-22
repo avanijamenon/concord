@@ -23,21 +23,32 @@ Each person needs Node 20+ and the `concord` CLI (until it's published to npm, r
 
 ```bash
 # whoever sets it up, inside the repository
-concord project create acme-web --github <your-github-username>   # writes .concord.json — commit it
+concord project create acme-web  # sign in with GitHub; writes .concord.json — commit it
 concord invite                                                     # prints a one-time code per teammate
 
 # each teammate
-concord join <invite-code> --github <their-github-username>
+concord join <invite-code>       # sign in with GitHub
 concord setup claude-code        # or: /plugin marketplace add avanijamenon/concord, then /plugin install concord@concord
 concord status                   # check what Concord sees from this directory
+
+# the same person on another computer
+concord login                    # sign in with GitHub; covers every project your username is a member of
+concord devices                  # see your signed-in devices; `concord devices revoke <name>` for a lost one
 ```
 
 - **Per-user install, per-repo opt-in.** The hooks and MCP server are installed once per user, by
   `concord setup claude-code` or the plugin. They do nothing in a repository without a `.concord.json`.
-- **Credentials** live in `~/.concord/credentials.json` (mode 600), keyed by server and project. The server
-  only stores SHA-256 hashes of tokens and invite codes. `CONCORD_TOKEN` and `CONCORD_URL` override them
+- **Credentials** live in `~/.concord/credentials.json` (mode 600), keyed by server and project. Each device has
+  its own token, and the server only stores SHA-256 hashes of tokens and invite codes. `concord logout` revokes this
+  device's token on the server as well as deleting it locally.
+- **Signing in on another device** uses GitHub's device flow, run by the server, so the server itself confirms which
+  GitHub user approved the code. It needs the server's GitHub App with "Enable Device Flow" turned on. `CONCORD_TOKEN` and `CONCORD_URL` override them
   (CI, tests).
-- **Handles are GitHub usernames**, so that merges from the GitHub integration line up with work cards.
+- **Handles are GitHub usernames**, so that merges from the GitHub integration line up with work cards. On a
+  server with a GitHub App, creating a project, joining and `concord login` all sign in with GitHub (device flow),
+  and the server takes the username from GitHub itself, so nobody can join as someone else. A refused sign-in
+  doesn't use up the invite. Servers without a GitHub App (local development, self-hosting) accept
+  `--github <username>` instead and list those members as unverified.
 - **GitHub:** an admin runs `concord github connect` and installs the Concord GitHub App. After that, merged pull
   requests (and GitHub's "Revert" PRs) from repos whose default branch has a `.concord.json` naming the project
   become project memory. A merge closes the author's active card when the PR covers at least half of its files,
@@ -75,7 +86,8 @@ npm run server                                                       # restart: 
 concord github connect                                               # as a project admin, inside the repo
 ```
 
-The install callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In production, set
+Then, in the app's settings on GitHub, turn on **Enable Device Flow** so `concord login` works. The install
+callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In production, set
 `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`,
 `GITHUB_PRIVATE_KEY` and `CONCORD_PUBLIC_URL` instead of using the file.
 

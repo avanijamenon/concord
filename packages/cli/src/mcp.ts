@@ -21,7 +21,7 @@ async function safe(fn: () => Promise<string>) {
   if (!r.ok) {
     return { ...text(r.reason === "no-project"
       ? "This repository is not set up for Concord (no .concord.json). `concord init` sets it up."
-      : `Not signed in to Concord project "${r.project}" on ${r.server}. \`concord join <invite-code> --github <username>\` signs in.`), isError: true };
+      : `Not signed in to Concord project "${r.project}" on ${r.server}. \`concord login\` (already a member) or \`concord join <invite-code>\` signs in.`), isError: true };
   }
   ctx = r.ctx;
   try { return text(await fn()); } catch (e) { return { ...text(`Concord unavailable: ${(e as Error).message}`), isError: true }; }

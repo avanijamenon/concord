@@ -86,7 +86,7 @@ export async function runHook(): Promise<void> {
     if (r.ok) await handle(r.ctx, h);
     else if (r.reason === "not-logged-in" && h.hook_event_name === "SessionStart") {
       // Tell the person once per session why Concord is silent; repos without .concord.json stay untouched.
-      context("SessionStart", `This repository uses Concord (project "${r.project}" on ${r.server}), but this machine is not signed in to it, so Concord is inactive for this session. The person can run \`concord join <invite-code> --github <username>\` to enable it.`);
+      context("SessionStart", `This repository uses Concord (project "${r.project}" on ${r.server}), but this machine is not signed in to it, so Concord is inactive for this session. The person can run \`concord login\` (if already a member) or \`concord join <invite-code>\` to enable it.`);
     }
   } catch (err) {
     // Fail open: never block the session because Concord is down.

@@ -5,6 +5,10 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { createHmac, createVerify, generateKeyPairSync } from "node:crypto";
 import pg from "pg";
+import { execFile } from "node:child_process";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 const FAKE = "http://127.0.0.1:4391";
 const CONCORD = "http://127.0.0.1:4318";
@@ -28,6 +32,9 @@ const prFiles: Record<string, string[]> = {
 };
 const userInstallations = [{ id: 111, account: { login: "acme" } }];
 const apiCalls: string[] = [];
+// Device flow: which GitHub user approves the next device code ("denied" = the user cancels).
+let nextDeviceUser = "ben";
+const deviceCodes = new Map<string, { user: string; polls: number }>();
 
 function verifyAppJwt(req: IncomingMessage): boolean {
   const [h, p, sig] = (req.headers.authorization ?? "").replace(/^Bearer /, "").split(".");
@@ -49,8 +56,21 @@ const fake = createServer(async (req, res) => {
   if (req.method === "POST" && url.pathname === "/login/oauth/access_token") {
     let body = ""; for await (const ch of req) body += ch;
     const b = JSON.parse(body);
+    if (b.grant_type === "urn:ietf:params:oauth:grant-type:device_code") {
+      const d = deviceCodes.get(b.device_code);
+      if (!d || b.client_id !== "Iv1.test") return json(200, { error: "incorrect_device_code" });
+      if (d.polls++ === 0) return json(200, { error: "authorization_pending" });
+      if (d.user === "denied") return json(200, { error: "access_denied" });
+      return json(200, { access_token: `gho_dev_${d.user}` });
+    }
     return json(200, b.code === "good" && b.client_secret === "client-secret" ? { access_token: "gho_user" } : { error: "bad_verification_code" });
   }
+  if (req.method === "POST" && url.pathname === "/login/device/code") {
+    const code = `dc-${deviceCodes.size + 1}`;
+    deviceCodes.set(code, { user: nextDeviceUser, polls: 0 });
+    return json(200, { device_code: code, user_code: "WDJB-MJHT", verification_uri: `${FAKE}/login/device`, expires_in: 900, interval: 0 });
+  }
+  if (url.pathname === "/user" && auth?.startsWith("Bearer gho_dev_")) return json(200, { login: auth.slice("Bearer gho_dev_".length) });
   if (url.pathname === "/user") return auth === "Bearer gho_user" ? json(200, { login: "Ana" }) : json(401, {});
   if (url.pathname === "/user/installations") return auth === "Bearer gho_user" ? json(200, { installations: userInstallations }) : json(401, {});
   if ((m = url.pathname.match(/^\/repos\/([^/]+\/[^/]+)\/contents\/\.concord\.json$/))) {
@@ -114,6 +134,16 @@ function merged(repo: string, n: number, opts: { login: string; title: string; b
   };
 }
 
+/** Create or join through GitHub sign-in as `user`: start, one pending poll, then the result. */
+async function viaGitHub(route: string, body: Record<string, unknown>, user: string) {
+  nextDeviceUser = user;
+  const start = await api(null, route, body);
+  if (!start.json?.verify) return start;
+  const pending = await api(null, "/v1/login/poll", { loginId: start.json.verify.loginId });
+  if (pending.json?.status !== "pending") return pending;
+  return api(null, "/v1/login/poll", { loginId: start.json.verify.loginId });
+}
+
 async function linkAttempt(token: string, installationId: number, code = "good") {
   const { json } = await api(token, "/v1/github/connect", {});
   const res = await fetch(json.url, { redirect: "manual" });
@@ -124,12 +154,28 @@ async function linkAttempt(token: string, installationId: number, code = "good")
 
 try {
   // Accounts: ana creates the project, ben and cara join.
-  const ana = (await api(null, "/v1/projects", { name: "gh-test", handle: "ana" })).json.token;
-  const join = async (handle: string) => {
+  console.log("verified accounts");
+  const created = await viaGitHub("/v1/projects", { name: "gh-test", device: "ana-laptop" }, "Ana");
+  check("creating a project signs in with GitHub and uses that username", created.json.projects?.[0]?.handle === "ana"
+    && created.json.projects[0].role === "admin", created.json);
+  const ana = created.json.projects[0].token;
+  check("a taken project name is refused before sign-in", (await api(null, "/v1/projects", { name: "gh-test" })).status === 409);
+  const join = async (user: string) => {
     const code = (await api(ana, "/v1/invites", {})).json.code;
-    return (await api(null, "/v1/join", { code, handle })).json.token;
+    return (await viaGitHub("/v1/join", { code, device: `${user}-laptop` }, user)).json.projects[0].token;
   };
   const ben = await join("ben"), cara = await join("cara");
+  check("an unknown invite is refused before sign-in", (await api(null, "/v1/join", { code: "AAAAA-AAAAA" })).status === 404);
+  const spare = (await api(ana, "/v1/invites", {})).json.code;
+  const lie = await viaGitHub("/v1/join", { code: spare, handle: "cara" }, "mallory");
+  check("joining as someone else's username is refused", lie.status === 403 && lie.json.error.includes("mallory"), lie.json);
+  const rejoin = await viaGitHub("/v1/join", { code: spare }, "ben");
+  check("joining a project you're already in is refused", rejoin.status === 409 && rejoin.json.error.includes("concord login"), rejoin.json);
+  const dana = await viaGitHub("/v1/join", { code: spare }, "dana");
+  check("a refused sign-in doesn't use up the invite", dana.json.projects?.[0]?.handle === "dana", dana.json);
+  check("the invite can't be used twice", (await api(null, "/v1/join", { code: spare })).status === 404);
+  const members = (await api(ana, "/v1/members")).json.members;
+  check("members who signed in with GitHub are verified", members.length === 4 && members.every((m: any) => m.verified), members);
 
   console.log("linking");
   check("members can't connect GitHub", (await api(ben, "/v1/github/connect", {})).status === 403);
@@ -195,6 +241,71 @@ try {
   check("status lists the connected account and recent events", st.configured && st.installations[0]?.account === "acme"
     && st.recent.some((e: any) => e.kind === "merge" && e.reverted), st);
 
+  console.log("signing in another device");
+  // ben is also in a second project, so one sign-in should cover both.
+  await db.query("delete from projects where name = 'gh-test-2'");
+  const ana2 = (await viaGitHub("/v1/projects", { name: "gh-test-2" }, "ana")).json.projects[0].token;
+  await viaGitHub("/v1/join", { code: (await api(ana2, "/v1/invites", {})).json.code, device: "ben-laptop" }, "ben");
+
+  nextDeviceUser = "Ben";
+  const start = (await api(null, "/v1/login/start", { device: "ben-desktop" })).json;
+  check("login starts GitHub's device flow", start.userCode === "WDJB-MJHT" && start.loginId?.length > 20, start);
+  const p1 = (await api(null, "/v1/login/poll", { loginId: start.loginId })).json;
+  check("polling before approval is pending", p1.status === "pending", p1);
+  const p2 = (await api(null, "/v1/login/poll", { loginId: start.loginId })).json;
+  check("after approval the device gets a token for every project the GitHub user is in",
+    p2.status === "ok" && p2.github === "ben" && ["gh-test", "gh-test-2"].every((n) => p2.projects.some((p: any) => p.project === n)), p2);
+  const desk = p2.projects?.find((p: any) => p.project === "gh-test")?.token;
+  check("the new device's token works", (await api(desk, "/v1/me")).json.handle === "ben");
+  check("the login can't be polled again", (await api(null, "/v1/login/poll", { loginId: start.loginId })).status === 410);
+
+  const devs = (await api(desk, "/v1/devices")).json.devices;
+  check("devices lists both of ben's devices and marks this one",
+    devs.length === 2 && devs.find((d: any) => d.current)?.device === "ben-desktop" && devs.some((d: any) => d.device === "ben-laptop"), devs);
+  check("ben's laptop token still works", (await api(ben, "/v1/me")).status === 200);
+  const rev = (await api(desk, "/v1/devices/revoke", { device: "BEN-LAPTOP" })).json;
+  check("revoking a device by name", rev.revoked === 1, rev);
+  check("the revoked laptop is signed out", (await api(ben, "/v1/me")).status === 401);
+  check("another member can't see ben's devices", !(await api(cara, "/v1/devices")).json.devices.some((d: any) => d.device.startsWith("ben")));
+  await api(desk, "/v1/logout", {});
+  check("logout revokes this device's token on the server", (await api(desk, "/v1/me")).status === 401);
+
+  nextDeviceUser = "zed";
+  const zs = (await api(null, "/v1/login/start", {})).json;
+  await api(null, "/v1/login/poll", { loginId: zs.loginId });
+  const zp = await api(null, "/v1/login/poll", { loginId: zs.loginId });
+  check("a GitHub user who isn't a member gets no token", zp.status === 403 && zp.json.error.includes("zed"), zp.json);
+  nextDeviceUser = "denied";
+  const ds = (await api(null, "/v1/login/start", {})).json;
+  await api(null, "/v1/login/poll", { loginId: ds.loginId });
+  check("cancelling on GitHub is reported", (await api(null, "/v1/login/poll", { loginId: ds.loginId })).status === 403);
+  nextDeviceUser = "cara";
+  const scoped = (await api(null, "/v1/login/start", { project: "gh-test-2" })).json;
+  await api(null, "/v1/login/poll", { loginId: scoped.loginId });
+  check("--project limits sign-in to that project", (await api(null, "/v1/login/poll", { loginId: scoped.loginId })).status === 403);
+
+  // The real CLI, in a fresh home directory, as cara on a new machine.
+  nextDeviceUser = "cara";
+  const home = mkdtempSync(path.join(tmpdir(), "concord-login-"));
+  const repo = mkdtempSync(path.join(tmpdir(), "concord-repo-"));
+  writeFileSync(path.join(repo, ".concord.json"), JSON.stringify({ project: "gh-test", server: CONCORD }));
+  const cli = (...args: string[]) => new Promise<{ code: number; out: string }>((done) => {
+    execFile("node", [new URL("../packages/cli/dist/concord.mjs", import.meta.url).pathname, ...args],
+      { cwd: repo, env: { ...process.env, CONCORD_HOME: home, CONCORD_NO_BROWSER: "1", CONCORD_URL: "", CLAUDE_CONFIG_DIR: home } },
+      (err, stdout, stderr) => done({ code: err ? (err as any).code ?? 1 : 0, out: stdout + stderr }));
+  });
+  const li = await cli("login", "--device", "cara-new-mac");
+  check("`concord login` signs a new device in", li.code === 0 && li.out.includes("WDJB-MJHT") && li.out.includes("Signed in as cara"), li.out);
+  const saved = JSON.parse(readFileSync(path.join(home, "credentials.json"), "utf8"))[CONCORD]["gh-test"];
+  check("credentials are saved for the project", saved?.handle === "cara" && saved.token.startsWith("cc_live_"), saved);
+  const dl = await cli("devices");
+  check("`concord devices` lists this device", dl.code === 0 && /cara-new-mac.*\(this device\)/.test(dl.out) && dl.out.includes("cara-laptop"), dl.out);
+  const lo = await cli("logout");
+  check("`concord logout` signs out on the server too", lo.code === 0 && (await api(saved.token, "/v1/me")).status === 401, lo.out);
+
+  nextDeviceUser = "Erin";
+  const jc = await cli("join", (await api(ana, "/v1/invites", {})).json.code, "--device", "erin-mac");
+  check("`concord join` signs in with GitHub", jc.code === 0 && jc.out.includes("WDJB-MJHT") && jc.out.includes('Joined "gh-test"') && jc.out.includes("as erin"), jc.out);
   console.log("uninstall");
   const del = await webhook("installation", { action: "deleted", installation: { id: 111 } });
   check("uninstalling removes the binding", del.json.note.startsWith("installation removed from 1"), del.json);
@@ -203,7 +314,7 @@ try {
 } finally {
   await app.close();
   fake.close();
-  await db.query("delete from projects where name = 'gh-test'");
+  await db.query("delete from projects where name in ('gh-test', 'gh-test-2')");
   await db.end();
   await pool.end();
 }

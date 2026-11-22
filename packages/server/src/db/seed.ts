@@ -11,8 +11,9 @@ const { rows: [p] } = await pool.query("insert into projects (name) values ('dem
 const tokens: Record<string, string> = {};
 for (const handle of members) {
   tokens[handle] = newToken();
-  await pool.query("insert into members (project_id, handle, role, token_hash) values ($1, $2, $3, $4)",
-    [p.id, handle, handle === "ana" ? "admin" : "member", hashSecret(tokens[handle])]);
+  const { rows: [m] } = await pool.query("insert into members (project_id, handle, role) values ($1, $2, $3) returning id",
+    [p.id, handle, handle === "ana" ? "admin" : "member"]);
+  await pool.query("insert into member_tokens (member_id, token_hash, device) values ($1, $2, 'seed')", [m.id, hashSecret(tokens[handle])]);
 }
 await mkdir(new URL(".concord-local/", root), { recursive: true });
 await writeFile(new URL(".concord-local/tokens.json", root), JSON.stringify(tokens, null, 2) + "\n", { mode: 0o600 });

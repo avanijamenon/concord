@@ -76,10 +76,10 @@ export type Resolution =
 export function resolve(cwd: string): Resolution {
   const found = findProjectFile(cwd);
   if (!found) return { ok: false, reason: "no-project" };
-  const server = normalizeServer(process.env.CONCORD_URL ?? found.file.server ?? DEFAULT_SERVER);
+  const server = normalizeServer(process.env.CONCORD_URL || (found.file.server ?? DEFAULT_SERVER));
   const project = found.file.project;
   const saved = readCredentials()[server]?.[project];
-  const token = process.env.CONCORD_TOKEN ?? saved?.token;
+  const token = process.env.CONCORD_TOKEN || saved?.token;
   if (!token) return { ok: false, reason: "not-logged-in", server, project };
   return { ok: true, ctx: { root: found.root, server, project, token, handle: saved?.handle } };
 }

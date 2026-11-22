@@ -102,7 +102,6 @@ do $$ begin
     alter table members drop column token;
   end if;
 end $$;
-alter table members alter column token_hash set not null;
 create unique index if not exists members_token_hash on members(token_hash);
 alter table members add column if not exists created_at timestamptz not null default now();
 
@@ -144,3 +143,39 @@ create table if not exists github_link_states (
 alter table memory_events add column if not exists external_id text;
 alter table memory_events add column if not exists reverted_at timestamptz;
 create unique index if not exists memory_events_external on memory_events(project_id, external_id);
+
+-- One sign-in token per device, so a person can use several machines and revoke one (a lost laptop) on its own.
+-- members.token_hash was the single token per member before this; existing tokens move here and keep working.
+create table if not exists member_tokens (
+  id uuid primary key default gen_random_uuid(),
+  member_id uuid not null references members(id) on delete cascade,
+  token_hash text not null unique,
+  device text not null,
+  created_at timestamptz not null default now(),
+  last_used_at timestamptz
+);
+create index if not exists member_tokens_member on member_tokens(member_id);
+insert into member_tokens (member_id, token_hash, device, created_at)
+  select id, token_hash, 'first device', created_at from members where token_hash is not null
+  on conflict (token_hash) do nothing;
+alter table members alter column token_hash drop not null;
+update members set token_hash = null where token_hash is not null;
+
+-- `concord login` in progress: GitHub's device flow, polled by the server so it verifies the GitHub user itself.
+create table if not exists device_logins (
+  login_hash text primary key,
+  device_code text not null,
+  device text not null,
+  project text,
+  interval_s int not null,
+  next_poll_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
+
+-- Handles proven through GitHub sign-in (join, project create or login). Members who joined by typing a username
+-- on a server without a GitHub App stay unverified until they sign in with GitHub.
+alter table members add column if not exists verified boolean not null default false;
+-- A pending GitHub sign-in can also finish a join (with an invite) or a project creation.
+alter table device_logins add column if not exists kind text not null default 'login' check (kind in ('login','join','create'));
+alter table device_logins add column if not exists invite_hash text;
+alter table device_logins add column if not exists claimed_handle text;

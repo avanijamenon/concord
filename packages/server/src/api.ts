@@ -4,6 +4,7 @@ import { CARD_STATUSES, CONTRACT_CHANGE_KINDS } from "@concord/shared";
 import * as store from "./store.ts";
 import * as accounts from "./accounts.ts";
 import * as github from "./github.ts";
+import * as login from "./login.ts";
 
 const contractChange = z.object({ name: z.string().min(1), kind: z.enum(CONTRACT_CHANGE_KINDS as [string, ...string[]]), to: z.string().optional() });
 const cardInput = z.object({
@@ -38,14 +39,45 @@ export function buildApi() {
   app.get("/health", async () => ({ ok: true, service: "concord", apiVersion: 1 }));
 
   // ---- accounts (project creation and joining are unauthenticated; everything else needs a token) ----
+  // With a GitHub App configured, creating and joining start a GitHub sign-in ({ verify }) and finish through
+  // /v1/login/poll, so the handle is the person's real GitHub username. Without one, the typed handle is used.
+  const noHandle = () => new store.HttpError(400, "this server has no GitHub App, so give your GitHub username with --github");
   app.post("/v1/projects", async (req) => {
-    const { name, handle } = z.object({ name: z.string(), handle: z.string() }).parse(req.body);
-    return accounts.createProject(name, handle);
+    const { name, handle, device } = z.object({ name: z.string(), handle: z.string().optional(), device: z.string().optional() }).parse(req.body);
+    if (handle) accounts.checkHandle(handle);
+    if (login.githubSignIn()) {
+      await accounts.checkNewProject(name);
+      return { verify: await login.startSignIn("create", { device, project: name, claimed: handle }) };
+    }
+    if (!handle) throw noHandle();
+    return accounts.createProject(name, handle, device);
   });
   app.post("/v1/join", async (req) => {
-    const { code, handle } = z.object({ code: z.string().min(10), handle: z.string() }).parse(req.body);
-    return accounts.join(code, handle);
+    const { code, handle, device } = z.object({ code: z.string().min(10), handle: z.string().optional(), device: z.string().optional() }).parse(req.body);
+    if (handle) accounts.checkHandle(handle);
+    if (login.githubSignIn()) {
+      const { inviteHash, project } = await accounts.checkInvite(code);
+      return { project, verify: await login.startSignIn("join", { device, inviteHash, claimed: handle }) };
+    }
+    if (!handle) throw noHandle();
+    return accounts.join(code, handle, device);
   });
+  // Signing in another device with GitHub (device flow), and managing a member's devices.
+  app.post("/v1/login/start", async (req) => {
+    const { device, project } = z.object({ device: z.string().optional(), project: z.string().optional() }).parse(req.body ?? {});
+    return login.startSignIn("login", { device, project });
+  });
+  app.post("/v1/login/poll", async (req) => {
+    const { loginId } = z.object({ loginId: z.string().min(20) }).parse(req.body);
+    return login.pollSignIn(loginId);
+  });
+  app.get("/v1/devices", async (req) => ({ devices: await accounts.listDevices(await member(req)) }));
+  app.post("/v1/devices/revoke", async (req) => {
+    const { device } = z.object({ device: z.string().min(1) }).parse(req.body);
+    return { revoked: await accounts.revokeDevice(await member(req), device) };
+  });
+  app.post("/v1/logout", async (req) => { await accounts.logout(await member(req)); return { ok: true }; });
+
   app.post("/v1/invites", async (req) => accounts.createInvite(await member(req)));
   app.get("/v1/me", async (req) => accounts.me(await member(req)));
   app.get("/v1/members", async (req) => ({ members: await accounts.listMembers(await member(req)) }));

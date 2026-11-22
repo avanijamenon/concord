@@ -117,10 +117,10 @@ function gitRoot(dir) {
 function resolve(cwd) {
   const found = findProjectFile(cwd);
   if (!found) return { ok: false, reason: "no-project" };
-  const server = normalizeServer(process.env.CONCORD_URL ?? found.file.server ?? DEFAULT_SERVER);
+  const server = normalizeServer(process.env.CONCORD_URL || (found.file.server ?? DEFAULT_SERVER));
   const project = found.file.project;
   const saved = readCredentials()[server]?.[project];
-  const token = process.env.CONCORD_TOKEN ?? saved?.token;
+  const token = process.env.CONCORD_TOKEN || saved?.token;
   if (!token) return { ok: false, reason: "not-logged-in", server, project };
   return { ok: true, ctx: { root: found.root, server, project, token, handle: saved?.handle } };
 }
@@ -260,7 +260,7 @@ async function runHook() {
     const r = resolve(h.cwd);
     if (r.ok) await handle(r.ctx, h);
     else if (r.reason === "not-logged-in" && h.hook_event_name === "SessionStart") {
-      context("SessionStart", `This repository uses Concord (project "${r.project}" on ${r.server}), but this machine is not signed in to it, so Concord is inactive for this session. The person can run \`concord join <invite-code> --github <username>\` to enable it.`);
+      context("SessionStart", `This repository uses Concord (project "${r.project}" on ${r.server}), but this machine is not signed in to it, so Concord is inactive for this session. The person can run \`concord login\` (if already a member) or \`concord join <invite-code>\` to enable it.`);
     }
   } catch (err) {
     process.stderr.write(`concord: ${err.message}
@@ -22560,7 +22560,7 @@ async function runMcp(version2) {
   async function safe(fn) {
     const r = resolve(cwd);
     if (!r.ok) {
-      return { ...text(r.reason === "no-project" ? "This repository is not set up for Concord (no .concord.json). `concord init` sets it up." : `Not signed in to Concord project "${r.project}" on ${r.server}. \`concord join <invite-code> --github <username>\` signs in.`), isError: true };
+      return { ...text(r.reason === "no-project" ? "This repository is not set up for Concord (no .concord.json). `concord init` sets it up." : `Not signed in to Concord project "${r.project}" on ${r.server}. \`concord login\` (already a member) or \`concord join <invite-code>\` signs in.`), isError: true };
     }
     ctx = r.ctx;
     try {
@@ -22647,6 +22647,7 @@ import { parseArgs } from "node:util";
 import { writeFileSync as writeFileSync3 } from "node:fs";
 import { spawn } from "node:child_process";
 import path3 from "node:path";
+import { hostname as hostname2 } from "node:os";
 
 // src/setup.ts
 init_config();
@@ -22753,8 +22754,9 @@ var VERSION = "0.1.0";
 var HELP = `concord ${VERSION} \u2014 catch duplicated and conflicting work across your team's AI coding sessions
 
 Getting started
-  concord project create <name> --github <username>   Create a project (you become its admin)
-  concord join <invite-code> --github <username>      Join a teammate's project
+  concord project create <name>                       Create a project (you become its admin)
+  concord join <invite-code>                          Join a teammate's project
+  concord login [--project <name>]                    Sign in on another device with GitHub
   concord init [--project <name>]                     Connect this repository to a project (writes ${PROJECT_FILE})
   concord setup claude-code [--remove]                Install the Claude Code hooks and MCP server for your user
 
@@ -22766,12 +22768,19 @@ GitHub
   concord github connect                              Install the Concord GitHub App for this project (admins)
   concord github status                               Show connected GitHub accounts and recent merges
 
+Devices
+  concord devices                                     List the devices signed in to this project
+  concord devices revoke <name>                       Sign a device out of every project on this server
+  concord logout [--project <name>]                   Sign this device out (all projects on this server by default)
+
 Other
   concord status                                      Show what Concord sees from this directory
-  concord logout [--project <name>]                   Forget saved credentials for this server
 
 Options
   --server <url>   Concord server (default: ${PROJECT_FILE}, then $CONCORD_URL, then ${DEFAULT_SERVER})
+  --device <name>  Name for this device (default: this computer's name)
+  --github <user>  Your GitHub username. Servers with a GitHub App check it by GitHub sign-in; servers
+                   without one need it for create and join, and mark the handle unverified
 
 Plugin users: install the Concord plugin in Claude Code instead of running \`concord setup claude-code\`.
 `;
@@ -22779,7 +22788,7 @@ var out = (s = "") => process.stdout.write(s + "\n");
 var UsageError = class extends UserError {
 };
 function serverFor(flag) {
-  return normalizeServer(flag ?? findProjectFile(process.cwd())?.file.server ?? process.env.CONCORD_URL ?? DEFAULT_SERVER);
+  return normalizeServer(flag ?? findProjectFile(process.cwd())?.file.server ?? (process.env.CONCORD_URL || DEFAULT_SERVER));
 }
 function save(server, r) {
   saveCredentials(server, r.project, { token: r.token, handle: r.handle, role: r.role });
@@ -22792,9 +22801,10 @@ function writeProjectFile(server, project) {
   writeFileSync3(file, JSON.stringify(body, null, 2) + "\n");
   return file;
 }
-function requireGithub(handle2) {
-  if (!handle2) throw new UsageError("--github <username> is required (your GitHub username is how teammates see you)");
-  return handle2;
+async function credentialsFrom(server, r, what) {
+  if (!("verify" in r)) return r;
+  const done = await signIn(server, r.verify, what);
+  return done.projects[0];
 }
 async function main(argv) {
   const [cmd, ...rest] = argv;
@@ -22808,7 +22818,8 @@ async function main(argv) {
       project: { type: "string" },
       remove: { type: "boolean" },
       "no-init": { type: "boolean" },
-      help: { type: "boolean", short: "h" }
+      help: { type: "boolean", short: "h" },
+      device: { type: "string" }
     }
   });
   switch (cmd) {
@@ -22835,12 +22846,12 @@ async function main(argv) {
       return 0;
     case "project": {
       const [sub, name] = positionals;
-      if (sub !== "create" || !name) throw new UsageError("usage: concord project create <name> --github <username>");
+      if (sub !== "create" || !name) throw new UsageError("usage: concord project create <name>");
       const server = serverFor(flags.server);
-      const r = await request(server, "/v1/projects", {
-        body: { name, handle: requireGithub(flags.github) },
-        timeoutMs: 1e4
-      });
+      const r = await credentialsFrom(server, await request(server, "/v1/projects", {
+        body: { name, handle: flags.github, device: deviceName(flags.device) },
+        timeoutMs: 15e3
+      }), `create the project "${name}"`);
       save(server, r);
       out(`Created project "${r.project}" on ${server}. You are its admin (${r.handle}).`);
       if (!flags["no-init"] && gitRoot(process.cwd()) && !findProjectFile(process.cwd())) {
@@ -22853,12 +22864,13 @@ async function main(argv) {
     }
     case "join": {
       const [code] = positionals;
-      if (!code) throw new UsageError("usage: concord join <invite-code> --github <username>");
+      if (!code) throw new UsageError("usage: concord join <invite-code>");
       const server = serverFor(flags.server);
-      const r = await request(server, "/v1/join", {
-        body: { code, handle: requireGithub(flags.github) },
-        timeoutMs: 1e4
+      const started = await request(server, "/v1/join", {
+        body: { code, handle: flags.github, device: deviceName(flags.device) },
+        timeoutMs: 15e3
       });
+      const r = await credentialsFrom(server, started, `join "${started.project}"`);
       save(server, r);
       out(`Joined "${r.project}" on ${server} as ${r.handle}.`);
       const pf = findProjectFile(process.cwd());
@@ -22872,7 +22884,7 @@ async function main(argv) {
       const projects = Object.keys(readCredentials()[server] ?? {});
       const project = flags.project ?? existing?.file.project ?? (projects.length === 1 ? projects[0] : void 0);
       if (!project) {
-        throw new UsageError(projects.length ? `you belong to several projects on ${server} (${projects.join(", ")}); pick one with --project` : `not signed in to any project on ${server}; run \`concord project create\` or \`concord join\` first`);
+        throw new UsageError(projects.length ? `you belong to several projects on ${server} (${projects.join(", ")}); pick one with --project` : `not signed in to any project on ${server}; run \`concord login\`, \`concord join\` or \`concord project create\` first`);
       }
       if (!projects.includes(project)) out(`Note: you are not signed in to "${project}" on ${server}; sessions here stay silent until you join it.`);
       out(`Wrote ${writeProjectFile(server, project)}. Commit it so every teammate's sessions use project "${project}".`);
@@ -22888,19 +22900,58 @@ async function main(argv) {
       const serverFlag = ctx.server === DEFAULT_SERVER ? "" : ` --server ${ctx.server}`;
       out(`Your teammate runs:
 
-  concord join ${r.code} --github <their-github-username>${serverFlag}`);
+  concord join ${r.code}${serverFlag}`);
       return 0;
     }
     case "members": {
       const ctx = requireContext();
       const r = await request(ctx.server, "/v1/members", { token: ctx.token });
-      for (const m of r.members) out(`${m.handle.padEnd(24)} ${m.role.padEnd(7)} joined ${m.joinedAt.slice(0, 10)}`);
+      for (const m of r.members) out(`${m.handle.padEnd(24)} ${m.role.padEnd(7)} joined ${m.joinedAt.slice(0, 10)}${m.verified ? "" : "  (unverified GitHub username)"}`);
       return 0;
     }
+    case "login":
+      return login(serverFor(flags.server), deviceName(flags.device), flags.project);
     case "logout": {
       const server = serverFor(flags.server);
-      const project = flags.project ?? findProjectFile(process.cwd())?.file.project;
-      out(removeCredentials(server, project) ? `Removed saved credentials for ${project ? `"${project}" on ` : ""}${server}.` : `No saved credentials for ${project ? `"${project}" on ` : ""}${server}.`);
+      const saved = readCredentials()[server] ?? {};
+      const projects = flags.project ? [flags.project] : Object.keys(saved);
+      if (!projects.some((p) => saved[p])) {
+        out(`Not signed in to ${flags.project ? `"${flags.project}" on ` : ""}${server}.`);
+        return 0;
+      }
+      for (const p of projects) {
+        if (!saved[p]) continue;
+        const revoked = await request(server, "/v1/logout", { token: saved[p].token, body: {} }).then(() => true, () => false);
+        removeCredentials(server, p);
+        out(`Signed out of "${p}" on ${server}${revoked ? "" : " (couldn't reach the server, so the token was only removed from this device)"}.`);
+      }
+      return 0;
+    }
+    case "devices": {
+      if (positionals[0] === "revoke") {
+        const which = positionals.slice(1).join(" ");
+        if (!which) throw new UsageError("usage: concord devices revoke <device name or id>");
+        const server = requireContext().server;
+        let total = 0;
+        for (const [project, c] of Object.entries(readCredentials()[server] ?? {})) {
+          const r2 = await request(server, "/v1/devices/revoke", { token: c.token, body: { device: which } }).catch(() => ({ revoked: 0 }));
+          if (r2.revoked) out(`Signed "${which}" out of "${project}".`);
+          total += r2.revoked;
+        }
+        if (!total) out(`No device called "${which}" is signed in to your projects on ${server}.`);
+        return 0;
+      }
+      if (positionals.length) throw new UsageError("usage: concord devices | concord devices revoke <device name or id>");
+      const ctx = requireContext();
+      const r = await request(
+        ctx.server,
+        "/v1/devices",
+        { token: ctx.token }
+      );
+      out(`Devices signed in to "${ctx.project}" as ${ctx.handle ?? "you"}:`);
+      for (const d of r.devices) {
+        out(`  ${d.device.padEnd(28)} ${d.id.slice(0, 8)}  signed in ${d.createdAt.slice(0, 10)}  last used ${d.lastUsedAt ? d.lastUsedAt.slice(0, 10) : "never"}${d.current ? "  (this device)" : ""}`);
+      }
       return 0;
     }
     case "status":
@@ -22946,6 +22997,44 @@ async function main(argv) {
       throw new UsageError(`unknown command "${cmd}". Run \`concord help\`.`);
   }
 }
+var deviceName = (flag) => flag ?? hostname2().replace(/\.local$/, "");
+async function signIn(server, start, what) {
+  out(`To ${what}, sign in with GitHub:
+
+  1. Open ${start.verificationUri}
+  2. Enter the code  ${start.userCode}
+`);
+  out("Waiting for you to approve it on GitHub\u2026");
+  openBrowser(start.verificationUri);
+  const deadline = Date.now() + start.expiresIn * 1e3;
+  let wait = start.interval;
+  while (Date.now() < deadline) {
+    await new Promise((r2) => setTimeout(r2, wait * 1e3));
+    const r = await request(
+      server,
+      "/v1/login/poll",
+      { body: { loginId: start.loginId }, timeoutMs: 15e3 }
+    );
+    if (r.status === "pending") {
+      wait = r.interval;
+      continue;
+    }
+    return r;
+  }
+  throw new UserError("the sign-in code expired before it was approved; run the command again");
+}
+async function login(server, device, project) {
+  const start = await request(server, "/v1/login/start", { body: { device, project }, timeoutMs: 15e3 });
+  const r = await signIn(server, start, `sign "${device}" in to Concord at ${server}`);
+  for (const p of r.projects) save(server, p);
+  out(`Signed in as ${r.github} on "${device}": ${r.projects.map((p) => `${p.project} (${p.role})`).join(", ")}.`);
+  const pf = findProjectFile(process.cwd());
+  if (pf && !r.projects.some((p) => p.project === pf.file.project)) {
+    out(`Note: this repository uses "${pf.file.project}", which ${r.github} isn't a member of. Ask its admin for an invite.`);
+  }
+  if (claudeCodeStatus().startsWith("not set up")) out("If you haven't yet: `concord setup claude-code` (or install the Claude Code plugin).");
+  return 0;
+}
 function openBrowser(url) {
   if (process.env.CONCORD_NO_BROWSER || !process.stdout.isTTY) return;
   const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
@@ -22958,7 +23047,7 @@ function openBrowser(url) {
 function requireContext() {
   const r = resolve(process.cwd());
   if (r.ok) return r.ctx;
-  throw new UsageError(r.reason === "no-project" ? `this directory isn't connected to a Concord project (no ${PROJECT_FILE}); run \`concord init\`` : `not signed in to "${r.project}" on ${r.server}; run \`concord join <invite-code> --github <username>\``);
+  throw new UsageError(r.reason === "no-project" ? `this directory isn't connected to a Concord project (no ${PROJECT_FILE}); run \`concord init\`` : `not signed in to "${r.project}" on ${r.server}; run \`concord login\` (already a member) or \`concord join <invite-code>\``);
 }
 async function status() {
   const pf = findProjectFile(process.cwd());
@@ -22968,13 +23057,13 @@ async function status() {
   if (r.ok || r.reason === "not-logged-in") {
     const server = r.ok ? r.ctx.server : r.server;
     out(`Server:       ${server}`);
-    if (!r.ok) out(`Signed in:    no \u2014 run \`concord join <invite-code> --github <username>\``);
+    if (!r.ok) out(`Signed in:    no \u2014 run \`concord login\` (already a member) or \`concord join <invite-code>\``);
     else {
       try {
         const me = await request(server, "/v1/me", { token: r.ctx.token });
         out(`Signed in:    ${me.handle} (${me.role}) in "${me.project}"${process.env.CONCORD_TOKEN ? " via CONCORD_TOKEN" : ""}`);
       } catch (e) {
-        out(`Signed in:    ${e instanceof ApiError && e.status === 401 ? "token rejected \u2014 join again" : `server unreachable (${e.message})`}`);
+        out(`Signed in:    ${e instanceof ApiError && e.status === 401 ? "token rejected (signed out or revoked) \u2014 run `concord login`" : `server unreachable (${e.message})`}`);
       }
     }
   }

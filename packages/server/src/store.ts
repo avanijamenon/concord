@@ -9,7 +9,7 @@ import { embed } from "./embed.ts";
 import { RulesJudge, contractsMatch, type Effort, type Judge, type Verdict } from "./judge.ts";
 import { route, tierRank } from "./router.ts";
 
-export interface Member { memberId: string; projectId: string; handle: string; role: "admin" | "member" }
+export interface Member { memberId: string; projectId: string; handle: string; role: "admin" | "member"; tokenId: string }
 
 const judge: Judge = new RulesJudge();
 const MEMORY_DAYS = Number(process.env.CONCORD_MEMORY_DAYS ?? 30);
@@ -20,9 +20,15 @@ const uniq = <T,>(xs: T[]) => [...new Set(xs)];
 
 export async function authenticate(token: string | undefined): Promise<Member | null> {
   if (!token) return null;
-  const { rows } = await pool.query(
-    "select id as member_id, project_id, handle, role from members where token_hash = $1", [hashSecret(token)]);
-  return rows[0] ? { memberId: rows[0].member_id, projectId: rows[0].project_id, handle: rows[0].handle, role: rows[0].role } : null;
+  const { rows: [r] } = await pool.query(
+    `select t.id as token_id, m.id as member_id, m.project_id, m.handle, m.role
+     from member_tokens t join members m on m.id = t.member_id where t.token_hash = $1`, [hashSecret(token)]);
+  if (!r) return null;
+  // Record use for `concord devices`, at most once a minute per token.
+  await pool.query(
+    "update member_tokens set last_used_at = now() where id = $1 and (last_used_at is null or last_used_at < now() - interval '1 minute')",
+    [r.token_id]);
+  return { memberId: r.member_id, projectId: r.project_id, handle: r.handle, role: r.role, tokenId: r.token_id };
 }
 
 export async function ensureSession(m: Member, sessionId: string, tool = "claude-code"): Promise<void> {
