@@ -34,6 +34,8 @@ export interface WorkCard extends WorkCardInput {
   /** True for a placeholder the server created because the session edited files without sharing a card. */
   auto: boolean;
   updatedAt: string;
+  /** True when the card's session has been idle long enough that the card no longer counts for teammates. */
+  stale?: boolean;
 }
 
 export type Relationship = "duplicate" | "depends_on" | "contradicts" | "same_area" | "unrelated";

@@ -189,6 +189,32 @@ const briefing = ctx(hook("dev", { session_id: "dev-3", hook_event_name: "Sessio
 assert.doesNotMatch(briefing, /multi-currency/);
 console.log("private session hidden from alerts and briefings ✓");
 
+step("Stale cards — a session idle for days stops claiming files, and counts again when it resumes");
+const api = async (who: string, path: string, body: unknown) => (await fetch(`${URL_}${path}`, {
+  method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tokens[who]}` }, body: JSON.stringify(body),
+})).json() as Promise<any>;
+hook("dev", { session_id: "dev-5", hook_event_name: "SessionStart", source: "startup" });
+await dev("concord_update_card", { session_id: "dev-5", goal: "Add full-text product search", areas: ["src/search"], files: ["src/search/index.ts"], status: "building" });
+hook("ana", { session_id: "ana-5", hook_event_name: "SessionStart", source: "startup" });
+const claimsBy = async (who: string) =>
+  (await api("ana", "/v1/check", { sessionId: "ana-5", files: ["src/search/index.ts"] })).claims.filter((c: any) => c.author === who);
+assert.equal((await claimsBy("dev")).length, 1, "a live session claims its files");
+const ageDb = new pg.Client({ connectionString: process.env.DATABASE_URL ?? "postgres://localhost:5432/concord" });
+await ageDb.connect();
+await ageDb.query("update sessions set last_seen = now() - interval '4 days' where id = 'dev-5'");
+assert.equal((await claimsBy("dev")).length, 0, "a session idle for 4 days no longer claims its files");
+const anaCard = await ana("concord_update_card", { session_id: "ana-5", goal: "Add full-text product search with filters", areas: ["src/search"], status: "exploring" });
+assert.doesNotMatch(anaCard, /dev/, "no alert about a stale card");
+const anaBrief = ctx(hook("ana", { session_id: "ana-6", hook_event_name: "SessionStart", source: "startup" }));
+assert.doesNotMatch(anaBrief, /dev \[building\] Add full-text product search/, "stale cards leave the briefing");
+hook("dev", { session_id: "dev-5", hook_event_name: "UserPromptSubmit" });
+assert.equal((await claimsBy("dev")).length, 1, "the resumed session claims its files again");
+const anaLater = await ana("concord_alerts", { session_id: "ana-5", all: true });
+show("Ana concord_alerts after dev's session resumed", anaLater);
+assert.match(anaLater, /dev/, "resuming re-matches the card against work that started meanwhile");
+await ageDb.end();
+console.log("stale card hidden, then back on resume ✓");
+
 step("Session-ownership — another member cannot write to someone else's session");
 const hijack = await ben("concord_update_card", { session_id: "ana-1", goal: "Hijacked goal text here", status: "exploring" });
 assert.match(hijack, /403|another member/);

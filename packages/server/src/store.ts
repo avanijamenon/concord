@@ -14,6 +14,17 @@ export interface Member { memberId: string; projectId: string; handle: string; r
 const judge: Judge = new RulesJudge();
 const MEMORY_DAYS = Number(process.env.CONCORD_MEMORY_DAYS ?? 30);
 const RETRIEVE_MIN_SIMILARITY = 0.35;
+/**
+ * A card whose session hasn't been seen for this long stops counting: it claims no files, triggers no alerts
+ * and leaves briefings. Most sessions end without marking their card merged or abandoned, so without this a
+ * closed session would keep claiming its files forever. It counts again as soon as the session is used.
+ */
+const STALE_DAYS = (() => {
+  const d = Number(process.env.CONCORD_STALE_DAYS || 3);
+  return Number.isFinite(d) && d > 0 ? d : 3;
+})();
+/** SQL condition: session alias `s` was active recently enough for its card to count. */
+const live = (s: string) => `${s}.last_seen > now() - make_interval(secs => ${STALE_DAYS * 86400})`;
 const uniq = <T,>(xs: T[]) => [...new Set(xs)];
 
 // ---------- members and sessions ----------
@@ -33,10 +44,18 @@ export async function authenticate(token: string | undefined): Promise<Member | 
 
 export async function ensureSession(m: Member, sessionId: string, tool = "claude-code"): Promise<void> {
   const { rows } = await pool.query(
-    `insert into sessions (id, project_id, member_id, tool) values ($1, $2, $3, $4)
+    `with prev as (select last_seen from sessions where id = $1)
+     insert into sessions (id, project_id, member_id, tool) values ($1, $2, $3, $4)
      on conflict (id) do update set last_seen = now()
-     returning member_id`, [sessionId, m.projectId, m.memberId, tool]);
+     returning member_id, (select last_seen from prev) as prev_seen`, [sessionId, m.projectId, m.memberId, tool]);
   if (rows[0].member_id !== m.memberId) throw new HttpError(403, "session belongs to another member");
+  // A stale session came back: its card counts again, so match it against what happened meanwhile.
+  const prevSeen: Date | null = rows[0].prev_seen;
+  if (prevSeen && Date.now() - prevSeen.getTime() > STALE_DAYS * 86400_000) {
+    const { rows: [c] } = await pool.query(
+      "select id from work_cards where session_id = $1 and status not in ('merged','abandoned')", [sessionId]);
+    if (c) await runMatcher(c.id);
+  }
 }
 
 export async function setPrivate(m: Member, sessionId: string, isPrivate: boolean): Promise<void> {
@@ -55,6 +74,7 @@ function rowToCard(r: any): WorkCard {
     id: r.id, sessionId: r.session_id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
     contractsUsed: r.contracts_used, contractsChanged: r.contracts_changed, status: r.status,
     hidden: r.hidden, auto: r.auto, updatedAt: new Date(r.updated_at).toISOString(),
+    ...(r.stale === undefined ? {} : { stale: r.stale }),
   };
 }
 
@@ -172,7 +192,7 @@ async function retrieve(cardId: string): Promise<{ me: Candidate; candidates: Ca
     `select c.*, m.handle as author, s.started_at, 1 - (c.embedding <=> (select embedding from work_cards where id = $1)) as similarity
      from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
      where c.project_id = $2 and c.id <> $1 and not c.hidden and not s.private
-       and c.status not in ('merged', 'abandoned')`, [cardId, me.project_id]);
+       and c.status not in ('merged', 'abandoned') and ${live("s")}`, [cardId, me.project_id]);
   const { rows: mems } = await pool.query(
     `select e.*, 1 - (e.embedding <=> (select embedding from work_cards where id = $1)) as similarity
      from memory_events e
@@ -262,7 +282,7 @@ export async function matchMemory(memoryId: string): Promise<void> {
     `select c.*, m.handle as author, s.started_at, 1 - (c.embedding <=> $2) as similarity
      from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
      where c.project_id = $1 and not c.hidden and not s.private and c.status not in ('merged', 'abandoned')
-       and m.handle <> $3`, [e.project_id, e.embedding, e.author]);
+       and m.handle <> $3 and ${live("s")}`, [e.project_id, e.embedding, e.author]);
   for (const r of cards) {
     const card: Candidate = {
       kind: "card", id: r.id, author: r.author, goal: r.goal, areas: r.areas, files: r.files,
@@ -289,9 +309,10 @@ const ALERT_VIEW_SQL = `
   from alert_recipients r
   join alerts a on a.id = r.alert_id
   left join work_cards oc on oc.id = case when a.card_a = r.card_id then a.card_b else a.card_a end
+  left join sessions os on os.id = oc.session_id
   left join members om on om.id = oc.member_id
   left join memory_events me on me.id = a.memory_b
-  where r.session_id = $1 and a.state = 'open'`;
+  where r.session_id = $1 and a.state = 'open' and (oc.id is null or ${live("os")})`;
 
 function rowToAlert(r: any): AlertView {
   return {
@@ -332,7 +353,7 @@ export async function briefing(m: Member, sessionId: string): Promise<Briefing> 
   const { rows: active } = await pool.query(
     `${CARD_SELECT} join sessions s on s.id = c.session_id
      where c.project_id = $1 and not c.hidden and not s.private and c.status not in ('merged','abandoned')
-       and s.last_seen > now() - interval '7 days'
+       and ${live("s")}
      order by c.updated_at desc limit 20`, [m.projectId]);
   const { rows: merges } = await pool.query(
     `select summary, areas, created_at from memory_events where project_id = $1 and kind = 'merge' and reverted_at is null
@@ -355,7 +376,7 @@ export async function check(m: Member, req: CheckRequest): Promise<CheckResult> 
   const { rows: others } = await pool.query(
     `${CARD_SELECT} join sessions s on s.id = c.session_id
      where c.project_id = $1 and c.session_id <> $2 and not c.hidden and not s.private
-       and c.status not in ('merged','abandoned')`, [m.projectId, req.sessionId]);
+       and c.status not in ('merged','abandoned') and ${live("s")}`, [m.projectId, req.sessionId]);
 
   const claims = others.flatMap((r) => {
     const hit = [...overlap(files, r.files), ...overlap(areas, r.areas).map((a: string) => `${a}/`)];
@@ -372,7 +393,8 @@ export async function check(m: Member, req: CheckRequest): Promise<CheckResult> 
     const { rows } = await pool.query(
       `(select 'card' as kind, m.handle as author, c.goal, 1 - (c.embedding <=> $1) as similarity
         from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
-        where c.project_id = $2 and c.session_id <> $3 and not c.hidden and not s.private and c.status not in ('merged','abandoned'))
+        where c.project_id = $2 and c.session_id <> $3 and not c.hidden and not s.private and c.status not in ('merged','abandoned')
+          and ${live("s")})
        union all
        (select 'memory', e.author, e.summary, 1 - (e.embedding <=> $1) from memory_events e
         where e.project_id = $2 and e.kind = 'merge' and e.reverted_at is null and e.created_at > now() - make_interval(days => $4))
@@ -404,7 +426,9 @@ async function mergesTouching(m: Member, sessionId: string, files: string[]): Pr
 
 export async function listCards(m: Member): Promise<WorkCard[]> {
   const { rows } = await pool.query(
-    `${CARD_SELECT} join sessions s on s.id = c.session_id where c.project_id = $1 and not c.hidden and not s.private
+    `select c.*, m.handle as author, not (${live("s")}) as stale
+     from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
+     where c.project_id = $1 and not c.hidden and not s.private
      order by c.updated_at desc`, [m.projectId]);
   return rows.map(rowToCard);
 }
