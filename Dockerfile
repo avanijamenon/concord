@@ -3,7 +3,7 @@ FROM node:22-bookworm-slim
 
 WORKDIR /app
 # Workspace manifests first, so dependency layers are cached across code changes.
-COPY package.json package-lock.json tsconfig.base.json ./
+COPY package.json package-lock.json tsconfig.base.json .npmrc ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/server/package.json packages/server/
 COPY packages/cli/package.json packages/cli/
