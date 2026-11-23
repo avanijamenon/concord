@@ -1,0 +1,10 @@
+# Render outputs and the HyperFrames cache (the published cut lives in docs/media/).
+renders/
+.hyperframes/
+node_modules/
+# The music bed is a HeyGen catalog track licensed for use in the video, not for redistribution as a file.
+# Re-fetch it with the audio engine (audio_request.json) to re-render.
+assets/bgm/
+.thumbnails/
+.waveform-cache/
+.media/

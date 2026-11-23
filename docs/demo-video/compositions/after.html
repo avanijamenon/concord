@@ -1,0 +1,51 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #E9E6E1; overflow: hidden; font-family: Inter, sans-serif; }
+    .term { position: absolute; left: 200px; top: 110px; width: 1520px; height: 860px; background: #1E1E1E; border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(28,27,26,0.18); overflow: hidden; }
+    .term-bar { height: 60px; background: #2A2A2A; display: flex; align-items: center; padding: 0 22px; gap: 10px; }
+    .term-bar b { width: 16px; height: 16px; border-radius: 50%; }
+    .term-bar span { flex: 1; text-align: center; color: #9A9A9A; font-size: 28px; margin-right: 60px; }
+    .term-bar em { font-style: normal; color: #E6E6E6; font-weight: 700; font-size: 28px; background: #3A3A3A; padding: 4px 14px; border-radius: 8px; }
+    .term-body { position: absolute; left: 0; right: 0; top: 60px; bottom: 0; padding: 34px 44px; font: 28px/42px "JetBrains Mono", monospace; color: #E6E6E6; }
+    .ln { position: relative; margin-bottom: 18px; white-space: pre-wrap; }
+    .prompt { background: #2E2E2E; border-radius: 8px; padding: 10px 18px; white-space: nowrap; }
+    .prompt .ty { display: inline-block; clip-path: inset(0 100% 0 0); }
+    .dim { color: #8C8C8C; }
+    .tool { color: #3FB950; }
+    .res { margin-left: 56px; padding-left: 22px; border-left: 6px solid #F5A524; }
+    .res .lab { color: #1C1B1A; background: #F5A524; font-weight: 700; padding: 0 8px; border-radius: 4px; }
+    .earlier { color: #6E6E6E; }
+    #af-diff { position: absolute; right: 44px; bottom: 40px; font: 700 30px "JetBrains Mono", monospace; background: #2A2A2A;
+      border: 2px solid #3A3A3A; border-radius: 10px; padding: 14px 24px; color: #E6E6E6; }
+    #af-diff .add { color: #3FB950; } #af-diff .del { color: #F85149; }
+  </style>
+  <div id="root" data-composition-id="after" data-width="1920" data-height="1080">
+    <div class="term" id="af-term">
+      <div class="term-bar"><b style="background:#FF5F57"></b><b style="background:#FEBC2E"></b><b style="background:#28C840"></b>
+        <span>ben — claude — ~/shop</span><em>10:41 am</em></div>
+      <div class="term-body">
+        <div class="ln earlier">❯ 1. Extend Ana’s version ✓</div>
+        <div class="ln prompt" id="af-p">&gt; <span class="ty" id="af-ty">ana's PR is in, go ahead</span></div>
+        <div class="ln" id="af-tool"><span class="tool">⏺</span> concord - concord_alerts <span class="dim">(MCP)</span></div>
+        <div class="ln res" id="af-res"><span class="dim">⎿ </span><span class="lab">Concord DECISION</span> ana already merged similar work: "Reports: download as spreadsheet (shop#38)". Suggested: tell the person before writing more code and offer to extend the existing work instead.</div>
+        <div class="ln" id="af-say">⏺ Ana’s export merged in #38. I’ll add CSV as a format option on top of it: one route, no second serializer.</div>
+      </div>
+      <div id="af-diff">src/reports/export.ts  <span class="add">+14</span> <span class="del">−2</span></div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // Whip in from the right (matches the merge scene's whip out to the left).
+    tl.fromTo("#af-term", { x: 260, opacity: 0, filter: "blur(14px)" }, { x: 0, opacity: 1, filter: "blur(0px)", duration: 0.4, ease: "expo.out" }, 0);
+    tl.fromTo("#af-p", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 0.4);
+    tl.fromTo("#af-ty", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.9, ease: "steps(25)" }, 0.5);
+    // VO 2.1 s "Ben's agent hears instantly, and builds on her work."
+    tl.fromTo("#af-tool", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 1.5);
+    tl.fromTo("#af-res", { opacity: 0, clipPath: "inset(0 0 100% 0)" }, { opacity: 1, clipPath: "inset(0 0 0% 0)", duration: 0.5, ease: "power2.out" }, 2.0);
+    tl.fromTo("#af-say", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25 }, 3.5);
+    tl.fromTo("#af-diff", { opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1, duration: 0.45, ease: "expo.out" }, 5.3);
+    tl.to("#af-term", { opacity: 0, filter: "blur(12px)", duration: 0.3, ease: "power3.in" }, 8.15);
+    window.__timelines["after"] = tl;
+  </script>
+</template>

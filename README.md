@@ -3,6 +3,18 @@
 A shared project base that warns AI coding sessions, while they work, when their work duplicates or
 clashes with a teammate's. See `Concord — Product Spec & Design Doc.pdf` for the product spec.
 
+## Demo
+
+![Ben's Claude Code session hears that Ana is already building the same feature, then that she merged it](docs/media/concord-demo.gif)
+
+The full 43-second version with narration is [docs/media/concord-demo.mp4](docs/media/concord-demo.mp4). Its source (a
+[HyperFrames](https://hyperframes.heygen.com) project) is in `docs/demo-video`. Names, PR numbers and times are illustrative;
+Concord's messages are its real output.
+
+<sub>Sound effects: "Keyboard Typing Sounds" by crz1990 (<a href="https://freesound.org/people/crz1990/sounds/135872">Freesound</a>)
+and "Bubble Pop - High Pitched Short" by elmasmalo1 (<a href="https://freesound.org/people/elmasmalo1/sounds/377020">Freesound</a>),
+both licensed <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Narration generated with Kokoro.</sub>
+
 ## What's here (v0: thin end-to-end slice)
 
 | Package | What it does |

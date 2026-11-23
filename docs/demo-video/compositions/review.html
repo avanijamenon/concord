@@ -1,0 +1,102 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #E9E6E1; overflow: hidden; font-family: Inter, sans-serif; color: #1C1B1A; }
+    #rv-stage { position: absolute; left: 200px; top: 110px; width: 1520px; height: 860px; transform-origin: 50% 50%; }
+    .rv-card { position: absolute; inset: 0; background: #FFFFFF; border: 2px solid #D0D7DE; border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(28,27,26,0.18); padding: 56px 64px; color: #1F2328; }
+    .rv-title { font-size: 48px; font-weight: 700; letter-spacing: -0.01em; }
+    .rv-title span { color: #59636E; font-weight: 400; }
+    .rv-meta { margin-top: 22px; display: flex; align-items: center; gap: 18px; font-size: 28px; color: #59636E; }
+    .rv-badge { background: #1F883D; color: #fff; font-weight: 700; font-size: 28px; padding: 8px 22px; border-radius: 999px; }
+    .rv-rule { height: 2px; background: #D0D7DE; margin: 36px 0 34px; }
+    .rv-c { display: flex; gap: 24px; margin-bottom: 30px; }
+    .rv-av { flex: none; width: 56px; height: 56px; border-radius: 50%; color: #fff; font-weight: 700; font-size: 26px;
+      display: flex; align-items: center; justify-content: center; }
+    .rv-box { flex: 1; border: 2px solid #D0D7DE; border-radius: 10px; overflow: hidden; }
+    .rv-head { background: #F6F8FA; border-bottom: 2px solid #D0D7DE; padding: 14px 24px; font-size: 28px; color: #59636E; }
+    .rv-head b { color: #1F2328; }
+    .rv-body { padding: 22px 24px; font-size: 32px; line-height: 1.4; }
+    #rv-ana .rv-box { border-color: #BF8700; }
+    #rv-ana .rv-head { background: #FFF8C5; border-color: #BF8700; }
+    #rv-clock { position: absolute; right: 120px; top: 52px; height: 64px; width: 230px; overflow: hidden;
+      background: #1C1B1A; border-radius: 12px; }
+    #rv-clock-strip { position: absolute; left: 0; top: 0; width: 100%; }
+    #rv-clock-strip div { height: 64px; line-height: 64px; text-align: center; color: #fff; font: 700 34px Inter, sans-serif; }
+    #rv-commits { position: absolute; left: 1080px; top: 250px; width: 700px; height: 560px; background: #fff;
+      border: 2px solid #D0D7DE; border-radius: 14px; box-shadow: 0 24px 60px rgba(28,27,26,0.18); overflow: hidden; }
+    #rv-commits h3 { position: absolute; left: 0; right: 0; top: 0; height: 76px; padding: 0 30px; line-height: 76px; font-size: 28px;
+      background: #F6F8FA; border-bottom: 2px solid #D0D7DE; color: #1F2328; z-index: 2; }
+    #rv-list { position: absolute; left: 0; right: 0; top: 76px; }
+    .rv-row { height: 80px; display: flex; align-items: center; gap: 22px; padding: 0 30px; border-bottom: 1px solid #E6E8EB; font-size: 28px; }
+    .rv-row time { flex: none; width: 150px; white-space: nowrap; color: #59636E; font-variant-numeric: tabular-nums; }
+    .rv-row span { color: #1F2328; white-space: nowrap; }
+    .rv-t { position: absolute; left: 160px; top: 96px; font-size: 84px; font-weight: 900; letter-spacing: -0.02em; white-space: nowrap; }
+    .rv-t i { font-style: normal; display: inline-block; margin-right: 0.24em; position: relative; z-index: 0; }
+    .rv-mark { position: absolute; left: -6px; right: -6px; bottom: 6px; height: 34px; background: #F5A524; z-index: -1; transform-origin: 0 50%; }
+  </style>
+  <div id="root" data-composition-id="review" data-width="1920" data-height="1080">
+    <div id="rv-stage" data-layout-ignore>
+      <div class="rv-card">
+        <div class="rv-title">Reports: CSV export <span>#41</span></div>
+        <div class="rv-meta"><span class="rv-badge">Open</span> ben wants to merge 8 commits into main from reports-csv</div>
+        <div class="rv-rule"></div>
+        <div class="rv-c">
+          <div class="rv-av" style="background:#0969DA">B</div>
+          <div class="rv-box"><div class="rv-head"><b>ben</b> opened this pull request</div>
+            <div class="rv-body">Adds a CSV export to the reports page: serializer, route and tests.</div></div>
+        </div>
+        <div class="rv-c" id="rv-ana" data-hold>
+          <div class="rv-av" style="background:#BF3989">A</div>
+          <div class="rv-box"><div class="rv-head"><b>ana</b> commented</div>
+            <div class="rv-body">Heads up: I merged a spreadsheet export for reports this morning (#38). This duplicates it.</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="rv-commits">
+      <h3 data-layout-allow-overlap data-layout-allow-occlusion>ben’s commits today</h3>
+      <div id="rv-list">
+        <div class="rv-row"><time>9:05 am</time><span>add csv serializer</span></div>
+        <div class="rv-row"><time>9:48 am</time><span>reports: export route</span></div>
+        <div class="rv-row"><time>11:02 am</time><span>stream large reports</span></div>
+        <div class="rv-row"><time>12:30 pm</time><span>csv export button</span></div>
+        <div class="rv-row"><time>1:20 pm</time><span>tests for csv export</span></div>
+        <div class="rv-row"><time>2:15 pm</time><span>handle empty reports</span></div>
+        <div class="rv-row"><time>3:10 pm</time><span>escape commas in cells</span></div>
+        <div class="rv-row" data-layout-ignore><time>3:58 pm</time><span>fix quoting in csv export</span></div>
+      </div>
+    </div>
+
+    <div id="rv-clock" data-layout-allow-overflow><div id="rv-clock-strip">
+      <div>4:12 pm</div><div data-layout-ignore>3:58 pm</div><div data-layout-ignore>1:20 pm</div><div data-layout-ignore>11:02 am</div><div>9:03 am</div>
+    </div></div>
+
+    <div class="rv-t" id="rv-t1"><i>Ben</i><i>found</i><i>out</i><i>at</i><i>review.<b class="rv-mark" id="rv-mark1"></b></i></div>
+    <div class="rv-t" id="rv-t2"><i>Same</i><i>morning.</i><i>With</i><i>Concord.<b class="rv-mark" id="rv-mark2"></b></i></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // 1. Hook (VO 0.4 s "Four o'clock. Ana already merged…"): Ana's comment lands on Ben's finished PR.
+    tl.fromTo("#rv-ana", { opacity: 0, y: 28 }, { opacity: 1, y: 0, duration: 0.6, ease: "expo.out" }, 1.0);
+    tl.fromTo("#rv-ana .rv-box", { backgroundColor: "#FFF8C5" }, { backgroundColor: "#FFFFFF", duration: 1.2, ease: "power2.inOut" }, 1.4);
+    // Camera pulls back; the PR shrinks left to make room for the day it cost.
+    tl.fromTo("#rv-stage", { scale: 1, x: 0, y: 0 }, { scale: 0.56, x: -470, y: 70, duration: 0.7, ease: "power2.inOut" }, 3.9);
+    // 2. Ben's lost day scrolls past.
+    tl.fromTo("#rv-commits", { opacity: 0, x: 120, filter: "blur(10px)" }, { opacity: 1, x: 0, filter: "blur(0px)", duration: 0.55, ease: "expo.out" }, 4.35);
+    tl.fromTo("#rv-list", { y: 0 }, { y: -160, duration: 2.6, ease: "power1.inOut" }, 4.8);
+    tl.fromTo("#rv-t1 i", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.13, stagger: 0.07 }, 4.9);
+    tl.fromTo("#rv-mark1", { scaleX: 0 }, { scaleX: 1, duration: 0.35, ease: "power3.out" }, 5.5);
+    // 3. Rewind (VO 7.6 s "Rewind. Same morning, with Concord."): the day runs backwards, the clock rolls back.
+    tl.to("#rv-t1 i", { opacity: 0, filter: "blur(8px)", duration: 0.18, stagger: 0.04, ease: "power3.in" }, 7.45);
+    tl.to("#rv-list", { y: 0, duration: 0.8, ease: "power3.inOut" }, 7.6);
+    tl.to("#rv-list .rv-row", { opacity: 0.25, duration: 0.6, stagger: { each: 0.05, from: "end" } }, 7.7);
+    tl.fromTo("#rv-clock-strip", { y: 0 }, { y: -256, duration: 1.1, ease: "power2.inOut" }, 7.65);
+    tl.fromTo("#rv-t2 i", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.13, stagger: 0.07 }, 8.3);
+    tl.fromTo("#rv-mark2", { scaleX: 0 }, { scaleX: 1, duration: 0.35, ease: "power3.out" }, 8.9);
+    // Exit: the morning stage clears for Ben's session.
+    tl.to(["#rv-stage", "#rv-commits"], { opacity: 0, filter: "blur(14px)", scale: "-=0.04", duration: 0.3, ease: "power3.in" }, 10.05);
+    tl.to("#rv-t2", { opacity: 0, filter: "blur(8px)", duration: 0.25, ease: "power3.in" }, 10.15);
+    tl.to("#rv-clock", { opacity: 0, duration: 0.2 }, 10.25);
+    window.__timelines["review"] = tl;
+  </script>
+</template>

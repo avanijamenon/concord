@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #E9E6E1; }
+      #root { width: 100%; height: 100%; position: relative; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="43" data-width="1920" data-height="1080">
+      <div id="review" data-composition-id="review" data-composition-src="compositions/review.html"
+        data-start="0" data-duration="10.5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="session" data-composition-id="session" data-composition-src="compositions/session.html"
+        data-start="10.5" data-duration="11.5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="merge" data-composition-id="merge" data-composition-src="compositions/merge.html"
+        data-start="22" data-duration="5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="after" data-composition-id="after" data-composition-src="compositions/after.html"
+        data-start="27" data-duration="8.5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="outro" data-composition-id="outro" data-composition-src="compositions/outro.html"
+        data-start="35.5" data-duration="7.5" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+
+      <!-- Narration (Kokoro af_heart, local); each line starts on its scene's cue. -->
+      <audio id="vo-hook" class="clip" src="assets/voice/hook.wav" data-duration="3.73" data-start="0.4" data-track-index="2" data-volume="1.62181"></audio>
+      <audio id="vo-rewind" class="clip" src="assets/voice/rewind.wav" data-duration="2.22" data-start="7.6" data-track-index="2" data-volume="1.949845"></audio>
+      <audio id="vo-ask" class="clip" src="assets/voice/ask.wav" data-duration="2.13" data-start="11.0" data-track-index="2" data-volume="1.412538"></audio>
+      <audio id="vo-alert" class="clip" src="assets/voice/alert.wav" data-duration="3.93" data-start="13.5" data-track-index="2" data-volume="1.380384"></audio>
+      <audio id="vo-merge" class="clip" src="assets/voice/merge.wav" data-duration="1.56" data-start="23.3" data-track-index="2" data-volume="1.548817"></audio>
+      <audio id="vo-after" class="clip" src="assets/voice/after.wav" data-duration="3.09" data-start="29.1" data-track-index="2" data-volume="1.798871"></audio>
+      <audio id="vo-claim" class="clip" src="assets/voice/claim.wav" data-duration="2.18" data-start="35.8" data-track-index="2" data-volume="1.737801"></audio>
+
+      <!-- Music bed: enters after the opening line, under the lost day; its own ending lands on the end card. -->
+      <audio id="bgm" class="clip" src="assets/bgm/track.mp3" data-start="4.0" data-media-start="0.7" data-duration="39" data-track-index="3" data-volume="0.124451" data-fade-in="0.6"></audio>
+
+      <!-- Effects, each on a visible action (peaks land a frame after the picture). -->
+      <audio id="sfx-rewind" class="clip" src="assets/sfx/whoosh.mp3" data-duration="0.57" data-start="7.6" data-track-index="4" data-volume="0.35"></audio>
+      <audio id="sfx-typing" class="clip" src="assets/sfx/keyboard-typing.mp3" data-start="11.1" data-duration="1.3" data-media-start="0.1" data-track-index="4" data-volume="0.3" data-fade-out="0.15"></audio>
+      <audio id="sfx-alert" class="clip" src="assets/sfx/ui-notification-pop.mp3" data-duration="0.08" data-start="13.34" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="sfx-click" class="clip" src="assets/sfx/mouse-click.mp3" data-start="23.5" data-duration="0.3" data-media-start="1.8" data-track-index="4" data-volume="0.4"></audio>
+      <audio id="sfx-merged" class="clip" src="assets/sfx/ui-notification-pop.mp3" data-duration="0.08" data-start="29.04" data-track-index="4" data-volume="0.3"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

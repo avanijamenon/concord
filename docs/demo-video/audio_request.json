@@ -1,0 +1,13 @@
+{
+  "voice": "776f9d2ff401499a8f1f2bcb4ca46004",
+  "lang": "en",
+  "lines": [
+    { "id": "hook", "text": "Four o'clock. Ana already merged what Ben spent all day on." },
+    { "id": "rewind", "text": "Rewind. Same morning, with Concord.", "sfx": ["tape rewind whoosh"] },
+    { "id": "session", "text": "Ben asks for a CSV export. Concord tells his agent Ana's already on it, so it asks him first.", "sfx": ["keyboard typing", "ui notification pop"] },
+    { "id": "merge", "text": "Ana's version merges.", "sfx": ["mouse click"] },
+    { "id": "after", "text": "Ben's agent hears instantly, and builds on her work." },
+    { "id": "claim", "text": "Chats stay private. Work is shared." }
+  ],
+  "bgm": { "mode": "retrieve", "query": "minimal warm tech underscore, soft piano and gentle pulse, calm then uplifting, 100 bpm" }
+}

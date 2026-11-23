@@ -1,0 +1,56 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #E9E6E1; overflow: hidden; font-family: Inter, sans-serif; color: #1F2328; }
+    #mg-card { position: absolute; left: 200px; top: 110px; width: 1520px; height: 860px; background: #fff; border: 2px solid #D0D7DE;
+      border-radius: 14px; box-shadow: 0 24px 60px rgba(28,27,26,0.18); padding: 56px 64px; }
+    .mg-title { font-size: 48px; font-weight: 700; letter-spacing: -0.01em; }
+    .mg-title span { color: #59636E; font-weight: 400; }
+    .mg-meta { margin-top: 22px; display: flex; align-items: center; gap: 18px; font-size: 28px; color: #59636E; position: relative; height: 50px; }
+    .mg-badge { position: absolute; left: 0; top: 0; color: #fff; font-weight: 700; font-size: 28px; padding: 8px 22px; border-radius: 999px; }
+    .mg-meta p { margin-left: 168px; }
+    #mg-clock { position: absolute; right: 64px; top: 52px; background: #1C1B1A; color: #fff; font: 700 34px Inter, sans-serif; padding: 10px 24px; border-radius: 12px; }
+    .mg-rule { height: 2px; background: #D0D7DE; margin: 36px 0 34px; }
+    .mg-checks { border: 2px solid #D0D7DE; border-radius: 10px; padding: 24px 28px; font-size: 30px; display: flex; gap: 18px; align-items: center; }
+    .mg-checks b { color: #1F883D; }
+    .mg-box { position: relative; margin-top: 28px; height: 210px; }
+    .mg-panel { position: absolute; inset: 0; border: 2px solid #D0D7DE; border-radius: 10px; padding: 30px 28px; font-size: 30px; }
+    #mg-btn { display: inline-block; margin-top: 26px; background: #1F883D; color: #fff; font-weight: 700; font-size: 30px; padding: 16px 34px; border-radius: 10px; }
+    #mg-done { border-color: #8250DF; background: #FBF7FF; }
+    #mg-done b { color: #8250DF; }
+    #mg-cursor { position: absolute; left: 0; top: 0; width: 44px; height: 44px; }
+  </style>
+  <div id="root" data-composition-id="merge" data-width="1920" data-height="1080">
+    <div id="mg-card">
+      <div class="mg-title">Reports: download as spreadsheet <span>#38</span></div>
+      <div class="mg-meta">
+        <span class="mg-badge" id="mg-open" style="background:#1F883D">Open</span>
+        <span class="mg-badge" id="mg-merged" style="background:#8250DF">Merged</span>
+        <p>ana wants to merge 5 commits into main from reports-spreadsheet</p></div>
+      <div id="mg-clock">10:40 am</div>
+      <div class="mg-rule"></div>
+      <div class="mg-checks"><b>✓</b> All checks have passed · 1 approving review</div>
+      <div class="mg-box">
+        <div class="mg-panel" id="mg-ready" data-layout-ignore>This branch has no conflicts with the base branch.<br><span id="mg-btn">Squash and merge</span></div>
+        <div class="mg-panel" id="mg-done"><b>Pull request successfully merged and closed</b><br><br>reports-spreadsheet is now part of main.</div>
+      </div>
+    </div>
+    <svg id="mg-cursor" viewBox="0 0 24 24"><path d="M4 2 L4 20 L9 15.5 L12.5 22 L15.5 20.6 L12 14 L19 14 Z" fill="#1C1B1A" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // Whip in from the right.
+    tl.fromTo("#mg-card", { x: 260, opacity: 0, filter: "blur(14px)" }, { x: 0, opacity: 1, filter: "blur(0px)", duration: 0.4, ease: "expo.out" }, 0);
+    // VO 1.3 s "Ana's version merges.": her cursor clicks merge.
+    tl.fromTo("#mg-cursor", { x: 1500, y: 980 }, { x: 420, y: 712, duration: 1.0, ease: "power2.inOut" }, 0.4);
+    tl.to("#mg-btn", { scale: 0.96, duration: 0.08, ease: "power2.in" }, 1.5);
+    tl.to("#mg-btn", { scale: 1, duration: 0.18, ease: "power2.out" }, 1.58);
+    tl.to("#mg-open", { opacity: 0, duration: 0.15 }, 1.8);
+    tl.fromTo("#mg-merged", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 1.8);
+    tl.to("#mg-ready", { opacity: 0, duration: 0.15 }, 1.85);
+    tl.fromTo("#mg-done", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 1.9);
+    tl.to("#mg-cursor", { x: 1560, y: 1000, duration: 0.6, ease: "power3.in" }, 2.6);
+    // Whip back to Ben's terminal.
+    tl.to("#mg-card", { x: -260, opacity: 0, filter: "blur(14px)", duration: 0.28, ease: "power3.in" }, 4.7);
+    window.__timelines["merge"] = tl;
+  </script>
+</template>

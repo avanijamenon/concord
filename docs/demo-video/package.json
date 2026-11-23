@@ -1,0 +1,11 @@
+{
+  "name": "demo-video",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes hyperframes@0.9.79 preview",
+    "check": "npx --yes hyperframes@0.9.79 check",
+    "render": "npx --yes hyperframes@0.9.79 render",
+    "publish": "npx --yes hyperframes@0.9.79 publish"
+  }
+}
