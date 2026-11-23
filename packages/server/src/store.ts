@@ -60,7 +60,55 @@ export async function ensureSession(m: Member, sessionId: string, tool = "claude
 
 export async function setPrivate(m: Member, sessionId: string, isPrivate: boolean): Promise<void> {
   await ensureSession(m, sessionId);
+  await applyPrivate(sessionId, isPrivate);
+}
+
+/** From the web panel: make the session behind one of this member's cards private or shared again. */
+export async function setCardSessionPrivate(m: Member, cardId: string, isPrivate: boolean): Promise<void> {
+  const c = await ownCard(m, cardId);
+  await applyPrivate(c.session_id, isPrivate);
+}
+
+async function applyPrivate(sessionId: string, isPrivate: boolean): Promise<void> {
   await pool.query("update sessions set private = $2 where id = $1", [sessionId, isPrivate]);
+  const { rows: [c] } = await pool.query("select id, hidden, status from work_cards where session_id = $1", [sessionId]);
+  if (!c) return;
+  // Going private withdraws what was already shared; going public shares the card again.
+  if (isPrivate) await resolveAlertsFor(c.id);
+  else if (!c.hidden && !["merged", "abandoned"].includes(c.status)) await runMatcher(c.id);
+}
+
+async function resolveAlertsFor(cardId: string): Promise<void> {
+  await pool.query("update alerts set state = 'resolved', updated_at = now() where (card_a = $1 or card_b = $1) and state = 'open'", [cardId]);
+}
+
+/** One of this member's own cards, with its session's private flag. */
+async function ownCard(m: Member, cardId: string) {
+  const { rows: [c] } = await pool.query(
+    `select c.*, s.private from work_cards c join sessions s on s.id = c.session_id
+     where c.id = $1 and c.member_id = $2`, [cardId, m.memberId]);
+  if (!c) throw new HttpError(404, "no such work card of yours");
+  return c;
+}
+const shareable = (c: { hidden: boolean; private: boolean; status: string }) =>
+  !c.hidden && !c.private && !["merged", "abandoned"].includes(c.status);
+
+/** Hide a card from teammates (withdrawing its alerts), or show it again. */
+export async function setHidden(m: Member, cardId: string, hidden: boolean): Promise<void> {
+  const c = await ownCard(m, cardId);
+  await pool.query("update work_cards set hidden = $2 where id = $1", [cardId, hidden]);
+  if (hidden) await resolveAlertsFor(cardId);
+  else if (shareable({ ...c, hidden: false })) await runMatcher(cardId);
+}
+
+/** The author rewrites what their card says. Alerts are re-judged against the new goal. */
+export async function editGoal(m: Member, cardId: string, goal: string): Promise<void> {
+  const c = await ownCard(m, cardId);
+  await pool.query("update work_cards set goal = $2, embedding = $3, auto = false, updated_at = now() where id = $1",
+    [cardId, goal, toVector(await embed(goal))]);
+  if (!shareable(c)) return;
+  await resolveAlertsFor(cardId);
+  await runMatcher(cardId);
 }
 
 export class HttpError extends Error {
@@ -431,4 +479,44 @@ export async function listCards(m: Member): Promise<WorkCard[]> {
      where c.project_id = $1 and not c.hidden and not s.private
      order by c.updated_at desc`, [m.projectId]);
   return rows.map(rowToCard);
+}
+
+// ---------- what was shared about a member (web panel) ----------
+
+export interface SharedAboutMe {
+  cards: (WorkCard & { private: boolean; visible: boolean; lastSeen: string })[];
+  told: { recipient: string; tier: Tier; message: string; about: string; at: string; open: boolean; delivered: boolean; feedback: Feedback | null }[];
+  merges: { summary: string; at: string; reverted: boolean; links: string[] }[];
+}
+
+export async function sharedAboutMe(m: Member): Promise<SharedAboutMe> {
+  const { rows: cards } = await pool.query(
+    `select c.*, m.handle as author, s.private, s.last_seen, ${live("s")} as live
+     from work_cards c join members m on m.id = c.member_id join sessions s on s.id = c.session_id
+     where c.member_id = $1 order by c.updated_at desc limit 100`, [m.memberId]);
+  // Messages delivered to teammates' sessions about this member's cards or merges.
+  const { rows: told } = await pool.query(
+    `select rm.handle as recipient, r.tier, r.message, r.delivered_at, r.feedback, a.state, a.updated_at,
+            coalesce(mc.goal, me.summary) as about
+     from alerts a
+     join alert_recipients r on r.alert_id = a.id
+     join sessions rs on rs.id = r.session_id join members rm on rm.id = rs.member_id
+     left join work_cards mc on mc.id in (a.card_a, a.card_b) and mc.member_id = $1
+     left join memory_events me on me.id = a.memory_b and me.author = $3
+     where a.project_id = $2 and rm.id <> $1 and (mc.id is not null or me.id is not null)
+     order by a.updated_at desc limit 100`, [m.memberId, m.projectId, m.handle]);
+  const { rows: merges } = await pool.query(
+    `select summary, created_at, reverted_at, links from memory_events
+     where project_id = $1 and author = $2 and kind = 'merge' order by created_at desc limit 50`, [m.projectId, m.handle]);
+  return {
+    cards: cards.map((r) => ({
+      ...rowToCard(r), stale: !r.live, private: r.private, lastSeen: new Date(r.last_seen).toISOString(),
+      visible: !r.private && !r.hidden && r.live && !["merged", "abandoned"].includes(r.status),
+    })),
+    told: told.map((r) => ({
+      recipient: r.recipient, tier: r.tier, message: r.message, about: r.about, at: new Date(r.updated_at).toISOString(),
+      open: r.state === "open", delivered: !!r.delivered_at, feedback: r.feedback,
+    })),
+    merges: merges.map((r) => ({ summary: r.summary, at: new Date(r.created_at).toISOString(), reverted: !!r.reverted_at, links: r.links })),
+  };
 }

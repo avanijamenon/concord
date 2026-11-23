@@ -22774,6 +22774,7 @@ Devices
   concord logout [--project <name>]                   Sign this device out (all projects on this server by default)
 
 Your data
+  concord open                                        Open the page showing what Concord shares about you
   concord leave [--project <name>] [--yes]            Delete your account in a project (cards, sessions, devices)
 
 Other
@@ -22929,6 +22930,16 @@ async function main(argv) {
         removeCredentials(server, p);
         out(`Signed out of "${p}" on ${server}${revoked ? "" : " (couldn't reach the server, so the token was only removed from this device)"}.`);
       }
+      return 0;
+    }
+    case "open": {
+      const ctx = requireContext();
+      const r = await request(ctx.server, "/v1/web/link", { token: ctx.token, body: {} });
+      const url = `${ctx.server}${r.path}`;
+      out(`Opening what Concord shares about you in "${ctx.project}". If the browser doesn't open, visit this link`);
+      out(`(it works once, for ${r.expiresInMinutes} minutes):
+  ${url}`);
+      openBrowser(url);
       return 0;
     }
     case "leave": {

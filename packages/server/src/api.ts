@@ -7,6 +7,7 @@ import * as store from "./store.ts";
 import * as accounts from "./accounts.ts";
 import * as github from "./github.ts";
 import * as login from "./login.ts";
+import * as web from "./web.ts";
 
 const contractChange = z.object({ name: z.string().min(1), kind: z.enum(CONTRACT_CHANGE_KINDS as [string, ...string[]]), to: z.string().optional() });
 const cardInput = z.object({
@@ -210,6 +211,10 @@ export async function buildApi() {
   });
 
   app.get("/v1/cards", async (req) => ({ cards: await store.listCards(await member(req)) }));
+
+  // ---- web panel: what was shared about me ----
+  app.post("/v1/web/link", async (req) => web.createLink(await member(req)));
+  web.registerWeb(app);
 
   return app;
 }

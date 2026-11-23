@@ -220,6 +220,46 @@ const hijack = await ben("concord_update_card", { session_id: "ana-1", goal: "Hi
 assert.match(hijack, /403|another member/);
 console.log("rejected ✓");
 
+step("Web panel — what Concord shares about you");
+const link = await api("ben", "/v1/web/link", {});
+const opened = await fetch(`${URL_}${link.path}`, { redirect: "manual" });
+assert.equal(opened.status, 302);
+const cookie = opened.headers.get("set-cookie")!.split(";")[0];
+assert.equal((await fetch(`${URL_}${link.path}`, { redirect: "manual" })).status, 400, "a link works once");
+assert.equal((await fetch(`${URL_}/me`)).status, 401, "no cookie, no page");
+const page = async () => (await fetch(`${URL_}/me`, { headers: { cookie } })).text();
+let html = await page();
+assert.match(html, /What Concord shares about you/);
+assert.match(html, /Reshape billing invoices to support multiple currencies/, "ben sees his own card");
+assert.match(html, /What teammates were told[\s\S]*to (ana|cara|dev)'s session/, "and what teammates were told about it");
+const benCards = (await (await fetch(`${URL_}/v1/cards`, { headers: { authorization: `Bearer ${tokens.ben}` } })).json() as any).cards;
+const jwtCard = benCards.find((c: any) => c.goal.includes("server-side sessions"));
+const csrf = html.match(/name="csrf" value="([^"]+)"/)![1];
+const form = (path: string, fields: Record<string, string>, c = cookie) => fetch(`${URL_}${path}`, {
+  method: "POST", redirect: "manual", headers: { cookie: c, "content-type": "application/x-www-form-urlencoded" },
+  body: new URLSearchParams(fields).toString(),
+});
+assert.equal((await form(`/me/cards/${jwtCard.id}/hide`, { csrf: "wrong" })).status, 403, "forms need the CSRF token");
+assert.equal((await form(`/me/cards/${jwtCard.id}/hide`, { csrf })).status, 303);
+const anaSees = async () => (await (await fetch(`${URL_}/v1/cards`, { headers: { authorization: `Bearer ${tokens.ana}` } })).json() as any)
+  .cards.some((c: any) => c.id === jwtCard.id);
+assert.equal(await anaSees(), false, "a hidden card disappears for teammates");
+assert.match(await page(), /Not shared: hidden by you/);
+await form(`/me/cards/${jwtCard.id}/unhide`, { csrf });
+assert.equal(await anaSees(), true, "and comes back when shown again");
+assert.equal((await form(`/me/cards/${jwtCard.id}/goal`, { csrf, goal: "Move login to server-side sessions" })).status, 303);
+assert.match(await page(), /Move login to server-side sessions/, "the author can rewrite their card");
+await form(`/me/cards/${jwtCard.id}/private`, { csrf });
+const others = await (await fetch(`${URL_}/v1/cards`, { headers: { authorization: `Bearer ${tokens.cara}` } })).json() as any;
+assert.ok(!others.cards.some((c: any) => c.id === jwtCard.id), "a private session's card disappears");
+await form(`/me/cards/${jwtCard.id}/public`, { csrf });
+const anasCard = (await (await fetch(`${URL_}/v1/cards`, { headers: { authorization: `Bearer ${tokens.ana}` } })).json() as any)
+  .cards.find((c: any) => c.author === "ana");
+assert.equal((await form(`/me/cards/${anasCard.id}/hide`, { csrf })).status, 404, "nobody can change someone else's card");
+await form("/me/logout", { csrf });
+assert.equal((await fetch(`${URL_}/me`, { headers: { cookie } })).status, 401, "signing out ends the web session");
+console.log("panel shows, hides, edits and signs out ✓");
+
 step("Rate limits — the unauthenticated account routes are limited per address (keep this step last)");
 const statuses: number[] = [];
 for (let i = 0; i < 12; i++) {

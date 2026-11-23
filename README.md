@@ -46,6 +46,9 @@ concord status                   # check what Concord sees from this directory
 # the same person on another computer
 concord login                    # sign in with GitHub; covers every project your username is a member of
 concord devices                  # see your signed-in devices; `concord devices revoke <name>` for a lost one
+
+# anyone, any time
+concord open                     # web page: everything Concord shares about you; hide, edit or make private
 ```
 
 - **Per-user install, per-repo opt-in.** The hooks and MCP server are installed once per user, by
@@ -66,6 +69,10 @@ concord devices                  # see your signed-in devices; `concord devices 
   become project memory. A merge closes the author's active card when the PR covers at least half of its files,
   and teammates whose active work looks like the merge are told straight away. `concord github status` shows
   what's connected.
+- **What's shared about you:** `concord open` opens a page (one-time link, then a 12-hour browser session) listing
+  your work cards and whether teammates see them, every message teammates' sessions got about your work or merges,
+  and the merges credited to you. From there you can hide a card, rewrite it, or make its session private; each
+  withdraws or re-judges the alerts it caused.
 - **Leaving:** `concord leave` deletes your account in a project: sessions, work cards, devices and every alert
   about them. Merged work you authored stays in project memory, shown as "former member". The last admin leaving
   hands admin to the longest-standing member; the last member leaving deletes the project. See [PRIVACY.md](PRIVACY.md)
@@ -133,7 +140,7 @@ callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In prod
   counting (no file claims, alerts or briefing entries) once its session has been idle for 3 days
   (`CONCORD_STALE_DAYS`). It counts again, and is re-matched, as soon as that session is used.
 
-Not built yet: web app (project view, "shared about me" panel), GitLab, Codex/Cursor, symbol-level
+Not built yet: web project view (the "shared about me" panel exists: `concord open`), GitLab, Codex/Cursor, symbol-level
 code facts, feedback-tuned thresholds, snooze/mute.
 
 ## License

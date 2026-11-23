@@ -179,3 +179,17 @@ alter table members add column if not exists verified boolean not null default f
 alter table device_logins add column if not exists kind text not null default 'login' check (kind in ('login','join','create'));
 alter table device_logins add column if not exists invite_hash text;
 alter table device_logins add column if not exists claimed_handle text;
+
+-- Web panel sign-in: `concord open` mints a one-time link code, exchanged in the browser for a session cookie.
+create table if not exists web_links (
+  code_hash text primary key,
+  member_id uuid not null references members(id) on delete cascade,
+  expires_at timestamptz not null,
+  used_at timestamptz
+);
+create table if not exists web_sessions (
+  token_hash text primary key,
+  member_id uuid not null references members(id) on delete cascade,
+  csrf text not null,
+  expires_at timestamptz not null
+);
