@@ -41,6 +41,8 @@ jobs:
           key: embed-model-all-MiniLM-L6-v2
       - run: npm run typecheck
       - run: npm test
+      - name: Matching quality (labelled pairs; fails below the floor)
+        run: npm run eval -- --min-precision 0.9 --min-recall 0.9
       - name: Plugin bundle is up to date
         run: |
           npm run build

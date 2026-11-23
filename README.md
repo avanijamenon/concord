@@ -92,6 +92,7 @@ npm run db:setup                    # apply schema
 npm run seed                        # demo project + members ana, ben, cara, dev → .concord-local/tokens.json
 npm run server                      # http://127.0.0.1:4317 (first start downloads the ~25 MB embedding model)
 npm test                            # judge/router unit tests
+npm run eval                        # matching quality on labelled pairs; add -- --feedback for real-alert feedback
 npm run e2e                         # scenario replay (wipes demo-project data)
 npm run e2e:github                  # GitHub App integration against a fake GitHub (own server on :4318)
 npm run build                       # bundle the CLI → packages/cli/dist and plugins/concord/dist
@@ -139,6 +140,16 @@ callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In prod
 - **Idle sessions expire.** Most sessions end without marking their card merged or abandoned, so a card stops
   counting (no file claims, alerts or briefing entries) once its session has been idle for 3 days
   (`CONCORD_STALE_DAYS`). It counts again, and is re-matched, as soon as that session is used.
+
+### Measuring matching
+
+`npm run eval` runs the judge, with the real embedding model, over the labelled pairs in
+`packages/server/eval/cases.json` and prints a confusion matrix, precision and recall per relationship, and the two
+numbers that matter most: **alert precision** (how many alerts were real) and **alert recall** (how many real
+overlaps were caught). CI fails below 90% on either. `--feedback` adds what people answered on delivered alerts
+(useful / not relevant / known), per relationship and tier. The labels started as the maintainers' judgement; each
+alert someone marks "not relevant", and each overlap that was missed, should become a case here before thresholds
+are tuned or a model judge is compared against the rules.
 
 Not built yet: web project view (the "shared about me" panel exists: `concord open`), GitLab, Codex/Cursor, symbol-level
 code facts, feedback-tuned thresholds, snooze/mute.
