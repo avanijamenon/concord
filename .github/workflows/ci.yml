@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: concord
+          POSTGRES_PASSWORD: concord
+          POSTGRES_DB: concord
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U concord"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://concord:concord@localhost:5432/concord
+      CONCORD_URL: http://127.0.0.1:4317
+      LOG_LEVEL: warn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: node_modules/@huggingface/transformers/.cache
+          key: embed-model-all-MiniLM-L6-v2
+      - run: npm run typecheck
+      - run: npm test
+      - name: Plugin bundle is up to date
+        run: |
+          npm run build
+          git diff --exit-code -- plugins/concord/dist || { echo "::error::plugins/concord/dist is stale: run npm run build and commit"; exit 1; }
+      - run: npm run db:setup
+      - run: npm run seed
+      - name: Start the server
+        run: |
+          nohup npm run server > server.log 2>&1 &
+          for i in $(seq 1 90); do curl -sf $CONCORD_URL/health && exit 0; sleep 1; done
+          cat server.log; exit 1
+      - run: npm run e2e
+      - run: npm run e2e:github
+      - name: Server log
+        if: failure()
+        run: cat server.log
