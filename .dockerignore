@@ -1,0 +1,14 @@
+# Never send local secrets or tokens into an image.
+.concord-local
+.env
+.env.*
+**/node_modules
+**/dist
+docs
+examples
+plugins
+scripts
+.github
+.git
+*.pdf
+.DS_Store

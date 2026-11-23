@@ -1,0 +1,39 @@
+# Fly.io config for a hosted Concord server. See docs/deploy.md.
+# `app` must be globally unique on Fly: change it before `fly launch --copy-config --no-deploy`.
+app = "concord-server"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[deploy]
+  # Applies schema.sql (idempotent) before each new version takes traffic.
+  release_command = "node --import tsx src/db/setup.ts"
+
+[env]
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  CONCORD_TRUST_PROXY = "true"
+  LOG_LEVEL = "info"
+  # CONCORD_PUBLIC_URL is set with `fly secrets set` (or here) once the app's URL is known.
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Hooks call the server on every tool use and GitHub webhooks expect a quick answer: keep one machine warm.
+  # Rate limits are kept in memory, so run a single machine (or move them to a shared store first).
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "1gb"

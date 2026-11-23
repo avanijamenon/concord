@@ -30,7 +30,8 @@ both licensed <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</
 
 ## Using Concord on a team
 
-Each person needs Node 20+ and the `concord` CLI (until it's published to npm, run `npm run build` here and use
+A team needs a Concord server everyone can reach: [docs/deploy.md](docs/deploy.md) sets one up on Fly.io with a
+Neon database. Each person needs Node 20+ and the `concord` CLI (until it's published to npm, run `npm run build` here and use
 `node packages/cli/dist/concord.mjs`, or `npm link -w @concord/cli`).
 
 ```bash

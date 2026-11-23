@@ -59,3 +59,31 @@ jobs:
       - name: Server log
         if: failure()
         run: cat server.log
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: concord
+          POSTGRES_PASSWORD: concord
+          POSTGRES_DB: concord
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U concord"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://concord:concord@localhost:5432/concord
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the server image
+        run: docker build -t concord-server .
+      - name: Release command applies the schema
+        run: docker run --rm --network host -e DATABASE_URL concord-server node --import tsx src/db/setup.ts
+      - name: Image starts and answers health checks
+        run: |
+          docker run -d --name concord --network host -e DATABASE_URL -e PORT=8080 concord-server
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/health && exit 0; sleep 1; done
+          docker logs concord; exit 1
