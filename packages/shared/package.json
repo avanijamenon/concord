@@ -1,1 +1,1 @@
-{ "name": "@concord/shared", "version": "0.0.0", "private": true, "type": "module", "exports": { ".": "./src/index.ts" } }
+{ "name": "@concord/shared", "version": "0.0.0", "private": true, "license": "Apache-2.0", "type": "module", "exports": { ".": "./src/index.ts" } }

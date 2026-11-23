@@ -1,5 +1,5 @@
 {
-  "name": "@concord/server", "version": "0.0.0", "private": true, "type": "module",
+  "name": "@concord/server", "version": "0.0.0", "private": true, "license": "Apache-2.0", "type": "module",
   "scripts": {
     "start": "tsx src/main.ts",
     "db:setup": "tsx src/db/setup.ts",

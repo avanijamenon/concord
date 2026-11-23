@@ -122,6 +122,13 @@ callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In prod
   The app asks for `contents: read` only to read `.concord.json`.
 - **Project root** is the directory holding `.concord.json`, so paths and areas are comparable across machines.
 - Matching runs synchronously on card updates (the rules judge is fast). The doc's async judge queue is for later.
+- **Idle sessions expire.** Most sessions end without marking their card merged or abandoned, so a card stops
+  counting (no file claims, alerts or briefing entries) once its session has been idle for 3 days
+  (`CONCORD_STALE_DAYS`). It counts again, and is re-matched, as soon as that session is used.
 
 Not built yet: web app (project view, "shared about me" panel), GitLab, Codex/Cursor, symbol-level
 code facts, feedback-tuned thresholds, snooze/mute.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

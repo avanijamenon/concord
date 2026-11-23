@@ -2,6 +2,7 @@
   "name": "concord",
   "displayName": "Concord",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "description": "Warns your Claude Code sessions, while they work, when they duplicate or clash with a teammate's work. Shares short work summaries, never your conversation.",
   "author": { "name": "Avanija Menon" },
   "homepage": "https://github.com/avanijamenon/concord",

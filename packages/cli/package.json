@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Catch duplicated and conflicting work across your team's AI coding sessions",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "bin": { "concord": "./dist/concord.mjs" },
   "files": ["dist"],
