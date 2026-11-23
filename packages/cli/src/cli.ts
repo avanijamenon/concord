@@ -35,6 +35,9 @@ Devices
   concord devices revoke <name>                       Sign a device out of every project on this server
   concord logout [--project <name>]                   Sign this device out (all projects on this server by default)
 
+Your data
+  concord leave [--project <name>] [--yes]            Delete your account in a project (cards, sessions, devices)
+
 Other
   concord status                                      Show what Concord sees from this directory
 
@@ -86,7 +89,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       server: { type: "string" }, github: { type: "string" }, project: { type: "string" },
       remove: { type: "boolean" }, "no-init": { type: "boolean" }, help: { type: "boolean", short: "h" },
-      device: { type: "string" },
+      device: { type: "string" }, yes: { type: "boolean", short: "y" },
     },
   });
 
@@ -175,6 +178,32 @@ async function main(argv: string[]): Promise<number> {
         removeCredentials(server, p);
         out(`Signed out of "${p}" on ${server}${revoked ? "" : " (couldn't reach the server, so the token was only removed from this device)"}.`);
       }
+      return 0;
+    }
+
+    case "leave": {
+      let server: string, project: string, token: string;
+      if (flags.project) {
+        server = serverFor(flags.server);
+        const c = readCredentials()[server]?.[flags.project];
+        if (!c) throw new UsageError(`not signed in to "${flags.project}" on ${server}`);
+        ({ token } = c); project = flags.project;
+      } else {
+        const ctx = requireContext();
+        ({ server, project, token } = ctx);
+      }
+      if (!flags.yes) {
+        if (!process.stdin.isTTY) throw new UsageError("pass --yes to confirm when not running interactively");
+        out(`This deletes your account in "${project}" on ${server}: your work cards, sessions, devices and alerts.`);
+        out(`Merged work you authored stays in the project's memory, shown as "former member".`);
+        const answer = await ask(`Type the project name to confirm: `);
+        if (answer.trim() !== project) { out("Not deleted."); return 1; }
+      }
+      const r = await request<{ projectDeleted: boolean; newAdmin: string | null }>(server, "/v1/leave", { token, body: {} });
+      removeCredentials(server, project);
+      out(r.projectDeleted
+        ? `You were the last member, so "${project}" was deleted.`
+        : `You left "${project}". Your account and its data were deleted.${r.newAdmin ? ` ${r.newAdmin} is now the project admin.` : ""}`);
       return 0;
     }
 
@@ -284,6 +313,12 @@ function openBrowser(url: string) {
   const [cmd, args] = process.platform === "darwin" ? ["open", [url]]
     : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
   try { spawn(cmd, args as string[], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch {}
+}
+
+async function ask(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try { return await rl.question(question); } finally { rl.close(); }
 }
 
 function requireContext() {

@@ -1,5 +1,9 @@
 {
-  "name": "@concord/server", "version": "0.0.0", "private": true, "license": "Apache-2.0", "type": "module",
+  "name": "@concord/server",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
   "scripts": {
     "start": "tsx src/main.ts",
     "db:setup": "tsx src/db/setup.ts",
@@ -8,11 +12,14 @@
   },
   "dependencies": {
     "@concord/shared": "*",
+    "@fastify/rate-limit": "^10.3.0",
     "@huggingface/transformers": "^3.7.0",
     "fastify": "^5.6.0",
     "pg": "^8.16.0",
     "pgvector": "^0.2.1",
     "zod": "^3.25.0"
   },
-  "devDependencies": { "@types/pg": "^8.15.0" }
+  "devDependencies": {
+    "@types/pg": "^8.15.0"
+  }
 }

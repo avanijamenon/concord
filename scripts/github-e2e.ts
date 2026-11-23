@@ -18,7 +18,8 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 Object.assign(process.env, {
   GITHUB_APP_ID: "4242", GITHUB_APP_SLUG: "concord-test", GITHUB_CLIENT_ID: "Iv1.test", GITHUB_CLIENT_SECRET: "client-secret",
   GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET, GITHUB_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
-  GITHUB_API_URL: FAKE, GITHUB_WEB_URL: FAKE, CONCORD_PUBLIC_URL: CONCORD, LOG_LEVEL: process.env.LOG_LEVEL ?? "warn",
+  GITHUB_API_URL: FAKE, GITHUB_WEB_URL: FAKE, CONCORD_PUBLIC_URL: CONCORD,
+  CONCORD_OPEN_RATE_LIMIT: "1000", LOG_LEVEL: process.env.LOG_LEVEL ?? "warn",
 });
 
 // ---------- fake GitHub ----------
@@ -92,7 +93,7 @@ const db = new pg.Pool({ connectionString: process.env.DATABASE_URL ?? "postgres
 await db.query("delete from projects where name = 'gh-test'");
 const { buildApi } = await import("../packages/server/src/api.ts");
 const { pool } = await import("../packages/server/src/db/pool.ts");
-const app = buildApi();
+const app = await buildApi();
 await app.listen({ port: 4318, host: "127.0.0.1" });
 
 let failures = 0;
@@ -306,6 +307,39 @@ try {
   nextDeviceUser = "Erin";
   const jc = await cli("join", (await api(ana, "/v1/invites", {})).json.code, "--device", "erin-mac");
   check("`concord join` signs in with GitHub", jc.code === 0 && jc.out.includes("WDJB-MJHT") && jc.out.includes('Joined "gh-test"') && jc.out.includes("as erin"), jc.out);
+  const lv = await cli("leave");
+  check("`concord leave` asks for confirmation when not interactive", lv.code !== 0 && lv.out.includes("--yes"), lv.out);
+  const lv2 = await cli("leave", "--yes");
+  const erinGone = JSON.parse(readFileSync(path.join(home, "credentials.json"), "utf8"))[CONCORD]?.["gh-test"];
+  check("`concord leave --yes` deletes the account and the saved credentials", lv2.code === 0 && lv2.out.includes('You left "gh-test"') && !erinGone, lv2.out);
+  console.log("leaving");
+  const projectOf = async (name: string) => (await db.query("select id from projects where name = $1", [name])).rows[0]?.id;
+  const ghTest = await projectOf("gh-test");
+  const authored = async (who: string) =>
+    Number((await db.query("select count(*) from memory_events where project_id = $1 and author = $2", [ghTest, who])).rows[0].count);
+  const benMerges = await authored("ben");
+  // ben's earlier devices were revoked above, so sign one in again (a token for each of his projects).
+  nextDeviceUser = "ben";
+  const relog = (await api(null, "/v1/login/start", { device: "ben-tablet" })).json;
+  await api(null, "/v1/login/poll", { loginId: relog.loginId });
+  const benTokens = (await api(null, "/v1/login/poll", { loginId: relog.loginId })).json.projects;
+  const benTok = (name: string) => benTokens.find((p: any) => p.project === name).token;
+  const ben1 = benTok("gh-test"), ben2 = benTok("gh-test-2");
+  const left = await api(ben1, "/v1/leave", {});
+  check("a member can delete their account", left.status === 200 && left.json.projectDeleted === false && left.json.newAdmin === null, left);
+  check("their tokens stop working", (await api(ben1, "/v1/me")).status === 401);
+  const benRows = await db.query(
+    `select (select count(*) from members where project_id = $1 and handle = 'ben') as members,
+            (select count(*) from sessions s join members m on m.id = s.member_id where m.handle = 'ben' and s.project_id = $1) as sessions`, [ghTest]);
+  check("their membership and sessions are gone", Number(benRows.rows[0].members) === 0 && Number(benRows.rows[0].sessions) === 0, benRows.rows[0]);
+  check("their merged work stays, authored by \"former member\"", benMerges > 0 && await authored("ben") === 0 && await authored("former member") === benMerges,
+    { benMerges, after: await authored("former member") });
+  const anaLeaves = await api(ana2, "/v1/leave", {});
+  check("when the last admin leaves, the longest-standing member becomes admin", anaLeaves.json?.newAdmin === "ben", anaLeaves.json);
+  check("the new admin can invite", (await api(ben2, "/v1/invites", {})).status === 200);
+  const lastOut = await api(ben2, "/v1/leave", {});
+  check("the last member leaving deletes the project", lastOut.json?.projectDeleted === true && !(await projectOf("gh-test-2")), lastOut.json);
+
   console.log("uninstall");
   const del = await webhook("installation", { action: "deleted", installation: { id: 111 } });
   check("uninstalling removes the binding", del.json.note.startsWith("installation removed from 1"), del.json);

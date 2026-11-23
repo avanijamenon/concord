@@ -1,4 +1,6 @@
 import Fastify, { type FastifyRequest } from "fastify";
+import rateLimit from "@fastify/rate-limit";
+import { hashSecret } from "./secrets.ts";
 import { z } from "zod";
 import { CARD_STATUSES, CONTRACT_CHANGE_KINDS } from "@concord/shared";
 import * as store from "./store.ts";
@@ -19,8 +21,26 @@ const sessionBody = z.object({ sessionId: z.string().min(1) });
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
-export function buildApi() {
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
+export async function buildApi() {
+  const app = Fastify({
+    logger: { level: process.env.LOG_LEVEL ?? "info" },
+    // Behind a proxy (Fly, Render, nginx), trust X-Forwarded-For so rate limits see the real client address.
+    trustProxy: process.env.CONCORD_TRUST_PROXY === "true",
+  });
+
+  // Rate limits: generous per token for the connector (it calls on every tool use), strict per address for the
+  // unauthenticated account routes (OPEN_LIMIT), which create rows and start GitHub sign-ins.
+  const perMinute = (name: string, fallback: number) => Number(process.env[name] || fallback);
+  // Awaited so its route hook is in place before the routes below are added.
+  await app.register(rateLimit, {
+    max: perMinute("CONCORD_RATE_LIMIT", 600), timeWindow: "1 minute",
+    keyGenerator: (req) => {
+      const token = req.headers.authorization?.replace(/^Bearer /, "");
+      return token ? `t:${hashSecret(token).slice(0, 32)}` : `ip:${req.ip}`;
+    },
+    // Webhooks are checked by signature, and GitHub sends them from a few shared addresses.
+    allowList: (req) => req.url === "/health" || req.url === "/github/webhook",
+  });
 
   async function member(req: FastifyRequest) {
     const token = req.headers.authorization?.replace(/^Bearer /, "");
@@ -32,17 +52,22 @@ export function buildApi() {
   app.setErrorHandler((err: any, _req, reply) => {
     if (err instanceof z.ZodError) return reply.code(400).send({ error: "invalid request", issues: err.issues });
     if (err instanceof store.HttpError) return reply.code(err.status).send({ error: err.message });
+    // Errors Fastify and its plugins raise with a client status (rate limit 429, malformed JSON 400, ...).
+    if (typeof err?.statusCode === "number" && err.statusCode >= 400 && err.statusCode < 500) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
     app.log.error(err);
     return reply.code(500).send({ error: "internal error" });
   });
 
   app.get("/health", async () => ({ ok: true, service: "concord", apiVersion: 1 }));
+  const open = { config: { rateLimit: { max: perMinute("CONCORD_OPEN_RATE_LIMIT", 10), timeWindow: "1 minute", keyGenerator: (req: FastifyRequest) => `open:${req.ip}` } } };
 
   // ---- accounts (project creation and joining are unauthenticated; everything else needs a token) ----
   // With a GitHub App configured, creating and joining start a GitHub sign-in ({ verify }) and finish through
   // /v1/login/poll, so the handle is the person's real GitHub username. Without one, the typed handle is used.
   const noHandle = () => new store.HttpError(400, "this server has no GitHub App, so give your GitHub username with --github");
-  app.post("/v1/projects", async (req) => {
+  app.post("/v1/projects", open, async (req) => {
     const { name, handle, device } = z.object({ name: z.string(), handle: z.string().optional(), device: z.string().optional() }).parse(req.body);
     if (handle) accounts.checkHandle(handle);
     if (login.githubSignIn()) {
@@ -52,7 +77,7 @@ export function buildApi() {
     if (!handle) throw noHandle();
     return accounts.createProject(name, handle, device);
   });
-  app.post("/v1/join", async (req) => {
+  app.post("/v1/join", open, async (req) => {
     const { code, handle, device } = z.object({ code: z.string().min(10), handle: z.string().optional(), device: z.string().optional() }).parse(req.body);
     if (handle) accounts.checkHandle(handle);
     if (login.githubSignIn()) {
@@ -63,7 +88,7 @@ export function buildApi() {
     return accounts.join(code, handle, device);
   });
   // Signing in another device with GitHub (device flow), and managing a member's devices.
-  app.post("/v1/login/start", async (req) => {
+  app.post("/v1/login/start", open, async (req) => {
     const { device, project } = z.object({ device: z.string().optional(), project: z.string().optional() }).parse(req.body ?? {});
     return login.startSignIn("login", { device, project });
   });
@@ -77,6 +102,8 @@ export function buildApi() {
     return { revoked: await accounts.revokeDevice(await member(req), device) };
   });
   app.post("/v1/logout", async (req) => { await accounts.logout(await member(req)); return { ok: true }; });
+  // Delete this member's account in the project (see accounts.leave for what is kept).
+  app.post("/v1/leave", async (req) => accounts.leave(await member(req)));
 
   app.post("/v1/invites", async (req) => accounts.createInvite(await member(req)));
   app.get("/v1/me", async (req) => accounts.me(await member(req)));

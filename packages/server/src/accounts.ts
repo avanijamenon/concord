@@ -135,3 +135,43 @@ export async function revokeDevice(m: Member, which: string): Promise<number> {
 export async function logout(m: Member): Promise<void> {
   await pool.query("delete from member_tokens where id = $1", [m.tokenId]);
 }
+
+// ---------- leaving (account deletion) ----------
+
+export const FORMER_MEMBER = "former member";
+
+/**
+ * Delete this member from the project: devices, sessions, work cards and every alert about them go.
+ * Merged work they authored stays in project memory (teammates' "already merged" warnings rely on it),
+ * with the author shown as "former member". The last member leaving deletes the whole project.
+ * If the last admin leaves, the longest-standing remaining member becomes admin.
+ */
+export async function leave(m: Member): Promise<{ projectDeleted: boolean; newAdmin: string | null }> {
+  const client = await pool.connect();
+  try {
+    await client.query("begin");
+    // Serialize leaves within a project so two members can't both think the other remains.
+    await client.query("select id from projects where id = $1 for update", [m.projectId]);
+    const { rows: others } = await client.query(
+      "select id, handle, role from members where project_id = $1 and id <> $2 order by created_at", [m.projectId, m.memberId]);
+    if (!others.length) {
+      await client.query("delete from projects where id = $1", [m.projectId]);
+      await client.query("commit");
+      return { projectDeleted: true, newAdmin: null };
+    }
+    let newAdmin: string | null = null;
+    if (m.role === "admin" && !others.some((o) => o.role === "admin")) {
+      await client.query("update members set role = 'admin' where id = $1", [others[0].id]);
+      newAdmin = others[0].handle;
+    }
+    await client.query("update memory_events set author = $3 where project_id = $1 and author = $2", [m.projectId, m.handle, FORMER_MEMBER]);
+    await client.query("delete from members where id = $1", [m.memberId]);
+    await client.query("commit");
+    return { projectDeleted: false, newAdmin };
+  } catch (e) {
+    await client.query("rollback");
+    throw e;
+  } finally {
+    client.release();
+  }
+}

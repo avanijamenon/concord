@@ -220,5 +220,16 @@ const hijack = await ben("concord_update_card", { session_id: "ana-1", goal: "Hi
 assert.match(hijack, /403|another member/);
 console.log("rejected ✓");
 
+step("Rate limits — the unauthenticated account routes are limited per address (keep this step last)");
+const statuses: number[] = [];
+for (let i = 0; i < 12; i++) {
+  statuses.push((await fetch(`${URL_}/v1/join`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: "XXXX-XXXX-XXXX" }),
+  })).status);
+}
+assert.ok(statuses.slice(0, 5).every((s) => s !== 429) && statuses.at(-1) === 429, `got ${statuses.join(",")}`);
+assert.notEqual((await fetch(`${URL_}/v1/me`, { headers: { authorization: `Bearer ${tokens.ana}` } })).status, 429, "signed-in calls keep working");
+console.log("limited after 10 a minute ✓");
+
 console.log("\nAll scenarios passed.");
 process.exit(0);

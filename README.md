@@ -52,10 +52,10 @@ concord devices                  # see your signed-in devices; `concord devices 
   `concord setup claude-code` or the plugin. They do nothing in a repository without a `.concord.json`.
 - **Credentials** live in `~/.concord/credentials.json` (mode 600), keyed by server and project. Each device has
   its own token, and the server only stores SHA-256 hashes of tokens and invite codes. `concord logout` revokes this
-  device's token on the server as well as deleting it locally.
+  device's token on the server as well as deleting it locally. `CONCORD_TOKEN` and `CONCORD_URL` override the
+  saved credentials (CI, tests).
 - **Signing in on another device** uses GitHub's device flow, run by the server, so the server itself confirms which
-  GitHub user approved the code. It needs the server's GitHub App with "Enable Device Flow" turned on. `CONCORD_TOKEN` and `CONCORD_URL` override them
-  (CI, tests).
+  GitHub user approved the code. It needs the server's GitHub App with "Enable Device Flow" turned on.
 - **Handles are GitHub usernames**, so that merges from the GitHub integration line up with work cards. On a
   server with a GitHub App, creating a project, joining and `concord login` all sign in with GitHub (device flow),
   and the server takes the username from GitHub itself, so nobody can join as someone else. A refused sign-in
@@ -66,6 +66,13 @@ concord devices                  # see your signed-in devices; `concord devices 
   become project memory. A merge closes the author's active card when the PR covers at least half of its files,
   and teammates whose active work looks like the merge are told straight away. `concord github status` shows
   what's connected.
+- **Leaving:** `concord leave` deletes your account in a project: sessions, work cards, devices and every alert
+  about them. Merged work you authored stays in project memory, shown as "former member". The last admin leaving
+  hands admin to the longest-standing member; the last member leaving deletes the project. See [PRIVACY.md](PRIVACY.md)
+  for everything the server stores.
+- **Rate limits:** 600 requests a minute per token (`CONCORD_RATE_LIMIT`), and 10 a minute per address for the
+  unauthenticated create, join and sign-in routes (`CONCORD_OPEN_RATE_LIMIT`). Behind a proxy, set
+  `CONCORD_TRUST_PROXY=true` so limits see the client's address.
 - **Fail open:** if the server is unreachable or you're signed out, sessions carry on. A signed-out session
   gets a single note saying why Concord is inactive.
 
