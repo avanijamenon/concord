@@ -2,3 +2,9 @@ Concord
 Copyright 2026 Avanija Menon
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party media in docs/ keeps its own license:
+- docs/demo-video/assets/sfx: see docs/demo-video/assets/sfx/CREDITS.md (CC BY 3.0 and CC0 sound effects).
+- docs/demo-video/assets/voice: narration generated with Kokoro (Apache-2.0 model).
+- docs/media/concord-demo.mp4 and .gif include music licensed for use in the video only; the music file is
+  not distributed here.

@@ -1,6 +1,6 @@
 # Concord demo app
 
-A tiny shop backend used to replay the scenarios in the Concord design doc. The code is
+A tiny shop backend used to replay the team scenarios in `scripts/e2e.ts`. The code is
 intentionally minimal; it exists so agent sessions have realistic files and contracts to touch.
 
 - `src/reports/` — report pages; `export.ts` is Ben's merged "download report as spreadsheet"

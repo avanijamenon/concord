@@ -1,7 +1,7 @@
 # Concord
 
 A shared project base that warns AI coding sessions, while they work, when their work duplicates or
-clashes with a teammate's. See `Concord — Product Spec & Design Doc.pdf` for the product spec.
+clashes with a teammate's. Only short, neutral work cards leave a session; conversations never do.
 
 ## Demo
 
@@ -23,7 +23,7 @@ both licensed <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</
 | `packages/server` | Fastify API, Postgres + pgvector work graph, matcher (retrieve → judge → route), alert delivery |
 | `packages/cli` | The `concord` CLI: account commands, `init`, `setup claude-code`, and the Claude Code connector (`concord hook`, `concord mcp`). Bundled into one file by `npm run build` |
 | `plugins/concord` | Claude Code plugin: the same bundle, wired as hooks + MCP server (the repo root is its marketplace) |
-| `examples/demo-app` | Tiny shop backend wired to Concord, for replaying the spec's scenarios |
+| `examples/demo-app` | Tiny shop backend wired to Concord, for replaying team scenarios |
 | `scripts/e2e.ts` | Replays scenarios 1–5 plus privacy checks through the real hook binary and MCP server |
 | `scripts/github-e2e.ts` | Tests the GitHub App integration (linking, webhooks, reverts) against a fake GitHub |
 | `scripts/github-register.ts` | Registers a Concord GitHub App through GitHub's manifest flow |
@@ -119,7 +119,7 @@ callback is a browser redirect, so `http://127.0.0.1:4317` works for it. In prod
 `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET`,
 `GITHUB_PRIVATE_KEY` and `CONCORD_PUBLIC_URL` instead of using the file.
 
-## Deviations from the spec in v0 (no model keys yet)
+## Design notes for v0 (no model keys yet)
 
 - **Work cards are written by the session's own agent** through `concord_update_card`, prompted by the
   SessionStart/UserPromptSubmit hooks. There is no separate local summarizer yet. The transcript still never leaves.

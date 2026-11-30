@@ -5,3 +5,9 @@ node_modules/
 *.tsbuildinfo
 .concord-local/
 packages/cli/dist/
+
+# macOS
+.DS_Store
+
+# Private product spec (kept locally)
+*.pdf

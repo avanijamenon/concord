@@ -8,3 +8,6 @@ assets/bgm/
 .thumbnails/
 .waveform-cache/
 .media/
+
+# Not redistributable: Pixabay Content License (see assets/sfx/CREDITS.md)
+assets/sfx/whoosh.mp3

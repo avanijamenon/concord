@@ -1,6 +1,6 @@
 {
-  "tts_provider": "heygen",
-  "voice_id": "776f9d2ff401499a8f1f2bcb4ca46004",
+  "tts_provider": "kokoro",
+  "voice_id": "af_heart",
   "bgm": {
     "path": "assets/bgm/track.mp3",
     "volume": 0.9,
